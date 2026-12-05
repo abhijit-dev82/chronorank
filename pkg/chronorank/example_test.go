@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/abhijit-dev82/chronorank"
+	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
 )
 
 func Example() {

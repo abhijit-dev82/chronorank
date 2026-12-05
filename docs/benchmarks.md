@@ -4,7 +4,7 @@ On an Apple M4 Pro with Go 1.24.4 (darwin/arm64), reading a published Top-100 fo
 
 ## High-cardinality 5-minute and 15-minute reads
 
-One group received 90,000 synthetic events in 30 minutes, cycling through 60,000 distinct keys. Contributions used 64–1,500 original bytes multiplied by a sampling rate of 1,000. Both readers returned identical ordered Top-100 entries. The windows ended at 09:07 UTC so the 15-minute query crossed a UTC quarter-hour boundary. The original engine merged timestamped data at query time; the minute engine published each window before the read. [Matched reader benchmark](../minute_bench_test.go)
+One group received 90,000 synthetic events in 30 minutes, cycling through 60,000 distinct keys. Contributions used 64–1,500 original bytes multiplied by a sampling rate of 1,000. Both readers returned identical ordered Top-100 entries. The windows ended at 09:07 UTC so the 15-minute query crossed a UTC quarter-hour boundary. The original engine merged timestamped data at query time; the minute engine published each window before the read. [Matched reader benchmark](../pkg/chronorank/minute_bench_test.go)
 
 | Trailing interval | Distinct keys in interval | Original `Engine.Rolling` | Original allocations | `MinuteRanker.View().Top` | Minute allocations |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -15,7 +15,7 @@ Each result is the median of three 300 ms benchmark means. Each iteration loads 
 
 ## Four hours and 1,000 tenants
 
-The load generator submitted **407,812 samples per 15 minutes across all tenants**, distributed evenly in event time and round-robin across tenants. Four hours represent 6,524,992 contributions. The ranker retains minute totals. Every minute it published 5m, 15m, 1h and 4h boards for all tenants, each capped at 100 entries. The key was a 16-byte binary string representing a directional IPv4 five-tuple. Each normalized contribution was an `int64` estimated byte count. [Capacity probe](../benchmarks/minute/main.go)
+The load generator submitted **407,812 samples per 15 minutes across all tenants**, distributed evenly in event time and round-robin across tenants. Four hours represent 6,524,992 contributions. The ranker retains minute totals. Every minute it published 5m, 15m, 1h and 4h boards for all tenants, each capped at 100 entries. The key was a 16-byte binary string representing a directional IPv4 five-tuple. Each normalized contribution was an `int64` estimated byte count. [Capacity probe](../cmd/benchmarks/minute/main.go)
 
 | Four-hour profile | Recurring keys | Short-lived keys |
 | --- | ---: | ---: |
@@ -37,7 +37,7 @@ These are ranker measurements on ordered synthetic data. A deployment also pays 
 ## Reproduce
 
 ```sh
-go test -run '^$' -bench '^BenchmarkMinuteHotWindows$' -benchmem -benchtime=300ms -count=3
-GOMEMLIMIT=1GiB go run ./benchmarks/minute
-GOMEMLIMIT=1GiB go run ./benchmarks/minute -churn
+go test -run '^$' -bench '^BenchmarkMinuteHotWindows$' -benchmem -benchtime=300ms -count=3 ./pkg/chronorank
+GOMEMLIMIT=1GiB go run ./cmd/benchmarks/minute
+GOMEMLIMIT=1GiB go run ./cmd/benchmarks/minute -churn
 ```

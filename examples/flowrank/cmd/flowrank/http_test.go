@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/abhijit-dev82/chronorank"
 	"github.com/abhijit-dev82/chronorank/internal/rankapi"
+	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
 )
 
 func TestWorkerHTTP(t *testing.T) {

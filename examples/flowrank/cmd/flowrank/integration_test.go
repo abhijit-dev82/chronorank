@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/abhijit-dev82/chronorank"
+	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
 	"github.com/segmentio/kafka-go"
 )
 

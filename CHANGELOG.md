@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Moved the public library to `pkg/chronorank`. Existing callers should change their import from `github.com/abhijit-dev82/chronorank` to `github.com/abhijit-dev82/chronorank/pkg/chronorank`. Calls such as `chronorank.New` and `chronorank.NewMinuteRanker` continue to work with the new import.
 - Moved engine and query implementations under `internal/` and documented slot reuse and snapshot publication in the [architecture guide](docs/architecture.md).
 - Added a regional HTTP query service with tenant filtering, minute-aligned worker queries, and a merged Top-K across disjoint Kafka topic shards.
 

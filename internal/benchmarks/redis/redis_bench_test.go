@@ -1,8 +1,8 @@
-//go:build ignore
+//go:build redisbench
 
-// Run with go test -run '^$' -bench=. ./benchmarks/redis/redis_bench_test.go.
+// Run with go test -tags redisbench -run '^$' -bench=. ./internal/benchmarks/redis.
 // It starts a disposable Redis process on a private Unix socket (no TCP).
-package comparison
+package redis_test
 
 import (
 	"bufio"
@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/abhijit-dev82/chronorank"
+	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
 )
 
 const count = 10000

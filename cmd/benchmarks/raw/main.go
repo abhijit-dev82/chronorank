@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-// Run with go run ./benchmarks/raw on Linux or macOS. This probe uses the
+// Run with go run ./cmd/benchmarks/raw on Linux or macOS. This probe uses the
 // public engine API and synthetic time. Each invocation measures a new process.
 package main
 
@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/abhijit-dev82/chronorank"
+	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
 )
 
 const (

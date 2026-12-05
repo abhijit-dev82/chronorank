@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/abhijit-dev82/chronorank"
+	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
 )
 
 // MaxK is the number of entries each example worker retains per leaderboard.

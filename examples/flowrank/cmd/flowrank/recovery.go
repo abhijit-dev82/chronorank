@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/abhijit-dev82/chronorank"
+	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
 )
 
 // One normalized observation occupies one Kafka offset. Event time, flow

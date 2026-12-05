@@ -11,14 +11,14 @@ docker compose up -d --wait
 docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 \
   --create --if-not-exists --topic normalized-flows --partitions 2 --replication-factor 1
 export FLOWRANK_DSN='postgres://flowrank:flowrank@127.0.0.1:5432/flowrank?sslmode=disable'
-go run . -mode init
-go run . -mode archive
+go run ./cmd/flowrank -mode init
+go run ./cmd/flowrank -mode archive
 ```
 
 Leave the archiver running. In a second terminal set the same `FLOWRANK_DSN` and start the HTTP service.
 
 ```sh
-go run . -mode serve -retention 4h
+go run ./cmd/flowrank -mode serve -retention 4h
 ```
 
 In a third terminal, send a sample dated two minutes ago so it belongs to a completed minute. The Python command only generates the example JSON.
@@ -52,7 +52,7 @@ for topic in region-1-a region-1-b region-2-a; do
 done
 ```
 
-For each row below, run `go run . -mode archive -topic TOPIC` in its own terminal. After the archiver initializes its partition cursor, run `go run . -mode serve -topic TOPIC -listen ADDRESS` in another terminal with the same database settings.
+For each row below, run `go run ./cmd/flowrank -mode archive -topic TOPIC` in its own terminal. After the archiver initializes its partition cursor, run `go run ./cmd/flowrank -mode serve -topic TOPIC -listen ADDRESS` in another terminal with the same database settings.
 
 | Region | TOPIC | ADDRESS |
 | --- | --- | --- |
@@ -106,7 +106,7 @@ The single-process archiver writes one transaction per sample to make the owners
 go test -race ./...
 docker compose up -d --wait
 FLOWRANK_TEST_DSN='postgres://flowrank:flowrank@127.0.0.1:5432/flowrank?sslmode=disable' \
-FLOWRANK_TEST_BROKER=127.0.0.1:9092 go test -race -count=1 -run TestPostgresKafkaIntegration
+FLOWRANK_TEST_BROKER=127.0.0.1:9092 go test -race -count=1 -run TestPostgresKafkaIntegration ./cmd/flowrank
 ```
 
 The integrated test creates an isolated Kafka topic and archives a record twice. A second archive commit occurs after the database snapshot was acquired. The ranker first obtains that record from Kafka, then restarts and obtains it from PostgreSQL. Both runs must yield the identical expected score. Unit tests cover multiple partitions, a late observation, an open-minute record, duplicate deliveries, expired retention, cursor truncation, and failure before a cursor advance.

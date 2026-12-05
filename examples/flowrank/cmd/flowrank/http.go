@@ -7,8 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/abhijit-dev82/chronorank"
 	"github.com/abhijit-dev82/chronorank/internal/rankapi"
+	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
 )
 
 func workerHandler(rank *chronorank.MinuteRanker[int64], ready *atomic.Bool) http.Handler {

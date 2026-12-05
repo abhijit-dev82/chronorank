@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/abhijit-dev82/chronorank"
+	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
 )
 
 var pinnedEnd = time.Date(2026, 4, 1, 12, 7, 0, 0, time.UTC)

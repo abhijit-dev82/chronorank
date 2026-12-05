@@ -3,22 +3,23 @@
 ChronoRank is a zero-dependency Go library for ranking opaque keys by SUM or MAX over a configurable event-time horizon. Use `MinuteRanker` for frequently read, grouped leaderboards with minute-aligned endpoints. Use `Engine` for arbitrary historical endpoints with nanosecond precision. Both expose immutable snapshots for lockless reads.
 
 ```sh
-go get github.com/abhijit-dev82/chronorank
+go get github.com/abhijit-dev82/chronorank/pkg/chronorank
 ```
 
 ## Repository layout
 
-The public import is `github.com/abhijit-dev82/chronorank`. The package lives at the module root, with private implementations under `internal/` and the installable query command under `cmd/`. [Go module layout guide](https://go.dev/doc/modules/layout)
+Applications import `github.com/abhijit-dev82/chronorank/pkg/chronorank`. The public package exposes both ranking engines. Go restricts imports under `internal/` to code within this repository's module path.
 
 | Location | Responsibility |
 | --- | --- |
-| Module root | Public `chronorank` types, constructors and methods, with API tests and microbenchmarks beside them |
+| [pkg/chronorank](pkg/chronorank) | Public Go API, executable usage examples, tests and microbenchmarks |
 | [internal/ring](internal/ring) | Hierarchical rings, timestamped events and atomic publication for arbitrary endpoints |
 | [internal/minute](internal/minute) | Sparse minute buckets and grouped trailing-window leaderboards |
 | [internal/topk](internal/topk) and [internal/score](internal/score) | Heap selection, sorted shard merging and shared aggregation rules |
 | [cmd/rankquery](cmd/rankquery) | Executable entry point for the [regional query service](internal/query), using the [worker HTTP contract](internal/rankapi) |
-| [examples/flowrank](examples/flowrank) | Runnable Kafka/PostgreSQL worker in its own Go module |
-| [benchmarks](benchmarks) | Standalone capacity and comparison programs |
+| [examples/flowrank/cmd/flowrank](examples/flowrank/cmd/flowrank) | Kafka/PostgreSQL worker command in the [example module](examples/flowrank) |
+| [cmd/benchmarks](cmd/benchmarks) | Executable benchmarks for sizing the minute ranker and raw engine |
+| [internal/benchmarks/redis](internal/benchmarks/redis) | Optional comparison with Redis sorted sets |
 | [docs](docs) | [Architecture diagrams](docs/architecture.md), [engine evaluation](docs/evaluation.md) and [benchmark results](docs/benchmarks.md) |
 
 ## Grouped 5-minute and 15-minute boards
@@ -45,7 +46,7 @@ if err != nil { return err }
 fmt.Println(five.At(0)) // {checkout 50}
 ```
 
-Integer SUM updates running totals as minutes enter and leave each window. MAX and floating-point SUM recompute from retained minute aggregates at publication. A bounded heap selects the best K entries. Holding a view pins one atomic publication across every group and window. A publication may briefly delay writers; readers continue to use the previous view. [Runnable grouped example](minute_example_test.go)
+Integer SUM updates running totals as minutes enter and leave each window. MAX and floating-point SUM recompute from retained minute aggregates at publication. A bounded heap selects the best K entries. Holding a view pins one atomic publication across every group and window. A publication may briefly delay writers while readers use the previous view. [Runnable grouped example](pkg/chronorank/minute_example_test.go)
 
 ## Arbitrary-endpoint engine
 
@@ -65,7 +66,7 @@ import (
 	"log"
 	"time"
 
-	"github.com/abhijit-dev82/chronorank"
+	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
 )
 
 func main() {
@@ -139,7 +140,7 @@ The following raw-engine reference measurements (default 24h layout, before conf
 | Batches of 256 | 6.88 million events/s |
 | Batches of 256 with a synchronous flush every 4,096 events | 2.21 million events/s |
 
-The read workload has four populated base buckets. The write workload rotates the event clock by 15 minutes every 4,096 events across 8,192 keys. Only the last row includes publication in the timed write loop. Use `go test -run='^$' -bench=. -benchmem -benchtime=700ms -count=3` to reproduce the measurements.
+The read workload has four populated base buckets. The write workload rotates the event clock by 15 minutes every 4,096 events across 8,192 keys. Only the last row includes publication in the timed write loop. Use `go test -run='^$' -bench=. -benchmem -benchtime=700ms -count=3 ./pkg/chronorank` to reproduce the measurements.
 
 ## Running a ranking service
 
