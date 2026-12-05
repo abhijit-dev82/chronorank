@@ -1,0 +1,8 @@
+# Go test binaries, coverage reports, and profiles
+*.test
+*.prof
+/coverage.out
+/coverage.html
+
+# macOS Finder metadata
+.DS_Store
