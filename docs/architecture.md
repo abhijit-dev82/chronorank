@@ -2,6 +2,14 @@
 
 ChronoRank has two entry points. Use `Engine` for aligned leaderboards and rolling queries whose endpoints can fall anywhere within a minute. Use `MinuteRanker` to serve frequently requested windows such as the last 5 or 15 completed minutes across many tenants. The query gateway reads minute-aligned windows from either worker backend.
 
+## From ring updates to a scope’s Top-K
+
+![One sample updates the 5m, 15m and 30m rings. After a flush, two shards serve a rolling 15m query and the gateway returns C with 10 and A with 9.](ring-ranking.svg)
+
+This example uses `-engine rings -retention 4h -periods 5m,15m,30m`. The highlighted cells contain the same event at three resolutions. Each row shows its own ring indices across the same half hour. The worker maintains one hierarchy per active tenant and one for all tenants. [Full-size diagram](ring-ranking.svg) · [Ring writes and publication](../internal/ring/ring.go)
+
+For the query ending at 10:32 UTC, shard 1 sums A’s contributions at 10:17 and 10:26 to get 9. B contributes 8 at 10:31. On shard 2, C contributes 10 at 10:21 and D contributes 5 at 10:25. Each key belongs to exactly one shard in the scope. The gateway takes C from shard 2, then A from shard 1, and returns those two entries. For an aligned 15-minute query ending at 10:30, B’s 10:31 contribution falls outside the interval and shard 1 reads A’s score of 9 directly from its cached slot. [Window lookup](../internal/ring/reader.go) · [Shard merge](../internal/topk/heap.go)
+
 ## From a raw event to an aligned leaderboard
 
 Suppose an engine retains four hours and uses `SUM` with its default ring periods. At 10:07 UTC, key `red` contributes 6. One writer adds 6 directly to the key's score in **each** of three UTC buckets. Each level can therefore publish its own exact ranking, even when many small contributions add up to a winner across the longer bucket.
