@@ -1,6 +1,6 @@
 # Recover a flow leaderboard from PostgreSQL and Kafka
 
-This executable archives normalized flow samples in PostgreSQL and serves tenant and region-wide leaderboards over windows ending at the latest completed UTC minute. The default windows are 5m, 15m, 1h and 4h. The worker returns HTTP 503 during its initial database load and Kafka catch-up. This example has its own Go module for the PostgreSQL/Kafka clients and protobuf runtime. The ranking library uses the Go standard library.
+This executable archives normalized flow samples in PostgreSQL and serves per-tenant and all-tenant leaderboards for its shard over windows ending at the latest completed UTC minute. The default windows are 5m, 15m, 1h and 4h. The worker returns HTTP 503 during its initial database load and Kafka catch-up. This example has its own Go module for the PostgreSQL/Kafka clients and protobuf runtime. The ranking library uses the Go standard library.
 
 ## Run locally
 
@@ -53,7 +53,7 @@ Here `counters.packets` contributes 3. Choosing `counters.bytes` contributes 150
 | --- | --- |
 | `-periods` | A strictly increasing comma-separated list of positive whole minutes, each within retention. Only listed widths are queryable. Include `4h` explicitly if you want a 4h board as well. Omitting the flag selects 5m, 15m and 1h where they fit, plus the retention width. |
 | `-engine minute` (default) | Maintains one-minute aggregates across groups and publishes the configured trailing boards each minute. This is the backend covered by the [four-hour capacity measurements](../../docs/benchmarks.md). |
-| `-engine rings` | Uses the listed widths as physical rings in each active tenant and the regional group. The first period holds events. A 4h horizon with 5m, 15m and 30m levels uses 48, 16 and 8 primary slots per group, plus one overflow slot per level. Closed aligned queries can reuse a published board. Other trailing queries aggregate the covered data. This backend keeps observations in memory and runs a writer and publisher per active group. Retention is limited to 24h. |
+| `-engine rings` | Uses the listed widths as physical rings for each active tenant and the all-tenant board. The first period holds events. A 4h horizon with 5m, 15m and 30m levels uses 48, 16 and 8 primary slots per group, plus one overflow slot per level. Closed aligned queries can reuse a published board. Other trailing queries aggregate the covered data. This backend keeps observations in memory and runs a writer and publisher per active group. Retention is limited to 24h. |
 | `-score-field` | A case-sensitive dotted path to the signed or unsigned integer contribution (within int64 range). The worker sums contributions. The default JSON field is `bytes`. A missing field or incompatible value stops ranking before the consumer advances the offset. |
 | `-metric-format` | Set the same format on archive and serve for each topic. The default is `json`. Choose `protobuf` for raw protobuf Kafka values. |
 
@@ -70,23 +70,25 @@ go run ./cmd/flowrank -mode serve -topic flow-metrics -engine rings \
 
 Write the serialized `telemetry.Metric` directly as the Kafka value. Supply three separate UTF-8 Kafka headers named `at` (RFC 3339 timestamp), `tenant` and `flow`. The example schema makes the counter optional so the worker can distinguish an omitted score from an explicit zero. Proto3 implicit numeric fields use the protobuf default of zero. Embedded users can also rank floating-point scores. [Example schema](metric.proto) · [Go adapter](../../adapters/protobuf)
 
-**Recovery and upgrades.** Run `-mode init` once against an existing archive before upgrading the archiver and workers. The migration preserves existing rows. New archive rows store the original Kafka value and format with routing metadata and the next offset. A restarted worker can choose another score field if every retained record supplies it. Older archive rows preserve the original byte score only. To switch fields, wait for those rows to leave retention or backfill from a source that has the field. Upgrade the gateway and readers before starting the new archiver or switching scores. Use one compatible producer schema throughout the retained history of a topic. Distribute the same descriptor-set file, selected field and unit to all workers serving a region. The protobuf metric ID includes a SHA-256 digest of that file. Responses carry `metric_id` and the query service rejects conflicting worker selections.
+**Recovery and upgrades.** Run `-mode init` once against an existing archive before upgrading the archiver and workers. The migration preserves existing rows. New archive rows store the original Kafka value and format with routing metadata and the next offset. A restarted worker can choose another score field if every retained record supplies it. Older archive rows preserve the original byte score only. To switch fields, wait for those rows to leave retention or backfill from a source that has the field. Upgrade the gateway and readers before starting the new archiver or switching scores. Use one compatible producer schema throughout the retained history of a topic. Distribute the same descriptor-set file, selected field and unit to all workers serving a scope. The protobuf metric ID includes a SHA-256 digest of that file. Responses carry `metric_id` and the query service rejects conflicting worker selections.
 
-## Serve regional queries
+## Route queries by scope
 
 ```text
 Kafka topic       Ranking worker                        Client
-region-1-a  --->  worker :8081  <---\                     |
-region-1-b  --->  worker :8082  <---- rankquery :8090 <---+
-region-2-a  --->  worker :8083  <---/
+fabric-a-1  --->  worker :8081  <---\                     |
+fabric-a-2  --->  worker :8082  <---- rankquery :8090 <---+
+fabric-b-1  --->  worker :8083  <---/
 ```
 
-The [example routes](routes.example.json) assign workers 8081 and 8082 to Region 1 and worker 8083 to Region 2. Each topic carries a single region. Within that region, send every contribution for a given flow key to the same topic, including contributions from different tenants. Keep ownership stable over the retained window, or migrate that flow's accumulated state when moving it. The example worker consumes all Kafka partitions in its topic. List one worker per independent shard. Replicas of a shard contain overlapping scores.
+A `scope` names the set of workers that owns a leaderboard. In this example, a request for `fabric-a` goes to workers 8081 and 8082. A request for `fabric-b` goes to worker 8083. The gateway reads these names from the top-level keys in the route file. [Example routes](routes.example.json)
+
+Each Kafka topic carries observations for one scope. Within a scope, send every contribution for a given flow key to the same topic, including contributions from different tenants. Keep ownership stable over the retained window, or migrate that flow's accumulated state when moving it. The example worker consumes all Kafka partitions in its topic. List one worker per independent shard. Replicas of a shard contain overlapping scores.
 
 For the three-worker example, start the Compose stack, export `FLOWRANK_DSN` and initialize the SQL schema as above. Create the three topics from this directory.
 
 ```sh
-for topic in region-1-a region-1-b region-2-a; do
+for topic in fabric-a-1 fabric-a-2 fabric-b-1; do
   docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 \
     --create --if-not-exists --topic "$topic" --partitions 1 --replication-factor 1
 done
@@ -94,11 +96,11 @@ done
 
 For each row below, run `go run ./cmd/flowrank -mode archive -topic TOPIC` in its own terminal. After the archiver initializes its partition cursor, run `go run ./cmd/flowrank -mode serve -topic TOPIC -listen ADDRESS` in another terminal with the same database settings.
 
-| Region | TOPIC | ADDRESS |
+| Scope | TOPIC | ADDRESS |
 | --- | --- | --- |
-| region-1 | region-1-a | 127.0.0.1:8081 |
-| region-1 | region-1-b | 127.0.0.1:8082 |
-| region-2 | region-2-a | 127.0.0.1:8083 |
+| fabric-a | fabric-a-1 | 127.0.0.1:8081 |
+| fabric-a | fabric-a-2 | 127.0.0.1:8082 |
+| fabric-b | fabric-b-1 | 127.0.0.1:8083 |
 
 Start the query service from the **repository root**. It reads its route file at startup and uses HTTP to reach workers.
 
@@ -107,24 +109,26 @@ go run ./cmd/rankquery -routes examples/flowrank/routes.example.json
 ```
 
 ```sh
-# Region-wide Top-10 over the last 15 completed minutes
-curl -fsS 'http://127.0.0.1:8090/v1/top?region=region-1&window=15m&k=10'
-# The same lookup scoped to tenant blue in a different region
-curl -fsS 'http://127.0.0.1:8090/v1/top?region=region-2&tenant=blue&window=15m&k=10'
+# Top 10 across all tenants in fabric-a over the last 15 completed minutes
+curl -fsS 'http://127.0.0.1:8090/v1/top?scope=fabric-a&window=15m&k=10'
+# Top 10 for tenant blue in fabric-b
+curl -fsS 'http://127.0.0.1:8090/v1/top?scope=fabric-b&tenant=blue&window=15m&k=10'
 ```
 
-The endpoint requires `region` and `window`. `k` defaults to 10 and accepts 1–100. Omitting `tenant` sums contributions by flow key across all tenants in that region. An explicit tenant selects its own board. Use a tenant-qualified flow key at ingestion if identical five-tuples from different tenants should appear as distinct regional flows. Deploy behind your application's authorization layer when exposing regional or tenant data to clients.
+Pass `scope` and `window` to `/v1/top`. The response includes `scope` and the `metric_id` configured on the workers. `k` defaults to 10 and accepts 1–100. Omitting `tenant` includes flows from every tenant in the scope. An explicit tenant selects its own board. Use a tenant-qualified flow key at ingestion if identical five-tuples from different tenants should appear as distinct flows. Deploy behind your application's authorization layer when exposing scope or tenant data to clients.
+
+Existing clients may continue to send `region` in place of `scope`. Those requests retain the `region` response field. Requests that send both names receive HTTP 400. Existing route files already use arbitrary names as keys.
 
 The query service pins the exclusive end to the UTC minute at request arrival. A request at 12:17:42 for `15m` therefore covers `[12:02, 12:17)`. Every selected worker must return that boundary. The service returns an error if a worker is rebuilding, is still publishing that minute, or cannot be reached. A client can retry after the workers catch up. Matching boundaries align event time across workers. Late Kafka arrivals can still revise scores. Results are ordered by descending score and ascending key for ties.
 
 | HTTP status | Meaning |
 | --- | --- |
-| 200 | Complete board for the region. An empty `entries` array means there were no matching flows. |
-| 400 / 404 / 422 | Invalid query parameters, unknown region, or a window unsupported by a worker, respectively. |
+| 200 | Complete board for the scope. An empty `entries` array means there were no matching flows. |
+| 400 / 404 / 422 | Invalid query parameters, unknown scope, or a window unsupported by a worker, respectively. |
 | 502 | Invalid worker response, including conflicting boundaries or duplicate keys visible in the returned boards. |
 | 503 / 504 | A worker is unavailable or still publishing, or the query deadline expired. The default deadline is two seconds and can be set with `-timeout`. |
 
-The capacity figures in the [minute benchmark](../../docs/benchmarks.md) cover tenant boards in the library. Regional boards add state proportional to the distinct flows in each worker. The HTTP request also includes worker round trips and a heap merge.
+The capacity figures in the [minute benchmark](../../docs/benchmarks.md) cover tenant boards in the library. Each worker’s all-tenant board adds state proportional to its distinct flows. The HTTP request also includes worker round trips and a heap merge.
 
 ## Recovery contract
 

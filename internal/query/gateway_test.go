@@ -23,7 +23,7 @@ var pinnedEnd = time.Date(2026, 4, 1, 12, 7, 0, 0, time.UTC)
 type row = chronorank.RankEntry[int64]
 
 type topResponse struct {
-	Region   string    `json:"region"`
+	Scope    string    `json:"scope"`
 	Window   string    `json:"window"`
 	Tenant   string    `json:"tenant"`
 	AsOf     time.Time `json:"as_of"`
@@ -76,7 +76,7 @@ func board(w http.ResponseWriter, end time.Time, entries []row) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"as_of": end, "entries": entries})
 }
 
-func TestRegionFanoutPinsEndFiltersTenantAndMergesTopK(t *testing.T) {
+func TestScopeFanoutPinsEndFiltersTenantAndMergesTopK(t *testing.T) {
 	local := [][]row{
 		{{Key: "zebra", Score: 10}, {Key: "fox", Score: 8}},
 		{{Key: "lion", Score: 12}, {Key: "bear", Score: 10}},
@@ -99,7 +99,7 @@ func TestRegionFanoutPinsEndFiltersTenantAndMergesTopK(t *testing.T) {
 			switch q.Get("tenant") {
 			case "":
 				if q.Has("tenant") {
-					t.Error("region-wide query sent an empty tenant parameter")
+					t.Error("scope-wide query sent an empty tenant parameter")
 				}
 				board(w, end, rows)
 			case "blue + red":
@@ -112,12 +112,12 @@ func TestRegionFanoutPinsEndFiltersTenantAndMergesTopK(t *testing.T) {
 				board(w, end, []row{})
 			}
 		})
-		routes["east"] = append(routes["east"], u)
+		routes["fabric-a"] = append(routes["fabric-a"], u)
 	}
 	var otherCalls atomic.Int32
-	routes["west"] = []string{worker(t, func(w http.ResponseWriter, _ *http.Request) {
+	routes["fabric-b"] = []string{worker(t, func(w http.ResponseWriter, _ *http.Request) {
 		otherCalls.Add(1)
-		board(w, pinnedEnd, []row{{Key: "wrong-region", Score: 999}})
+		board(w, pinnedEnd, []row{{Key: "wrong-scope", Score: 999}})
 	})}
 	s := serveGateway(t, routes, 3*time.Second)
 	for _, tc := range []struct {
@@ -128,7 +128,7 @@ func TestRegionFanoutPinsEndFiltersTenantAndMergesTopK(t *testing.T) {
 		{"blue + red", []row{{Key: "tenant-only", Score: 19}}},
 		{"no-data", []row{}},
 	} {
-		path := "/v1/top?region=east&window=15m&k=3"
+		path := "/v1/top?scope=fabric-a&window=15m&k=3"
 		if tc.tenant != "" {
 			path += "&tenant=" + url.QueryEscape(tc.tenant)
 		}
@@ -137,7 +137,7 @@ func TestRegionFanoutPinsEndFiltersTenantAndMergesTopK(t *testing.T) {
 		if err := json.Unmarshal(body, &got); err != nil {
 			t.Fatal(err)
 		}
-		if got.Region != "east" || got.Window != "15m" || got.Tenant != tc.tenant || got.MetricID != "json:bytes" || !got.AsOf.Equal(pinnedEnd) || !reflect.DeepEqual(got.Entries, tc.want) {
+		if got.Scope != "fabric-a" || got.Window != "15m" || got.Tenant != tc.tenant || got.MetricID != "json:bytes" || !got.AsOf.Equal(pinnedEnd) || !reflect.DeepEqual(got.Entries, tc.want) {
 			t.Errorf("query %q: got %s, want entries %v at %s", tc.tenant, body, tc.want, pinnedEnd)
 		}
 	}
@@ -147,7 +147,40 @@ func TestRegionFanoutPinsEndFiltersTenantAndMergesTopK(t *testing.T) {
 		}
 	}
 	if otherCalls.Load() != 0 {
-		t.Error("query crossed region boundary")
+		t.Error("query crossed scope boundary")
+	}
+}
+
+func TestScopeAndLegacyRegionResponse(t *testing.T) {
+	const scope = "checkout/production"
+	var calls atomic.Int32
+	shard := worker(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if q := r.URL.Query(); q.Has("scope") || q.Has("region") {
+			t.Errorf("worker received gateway routing parameter: %s", r.URL.RawQuery)
+		}
+		board(w, pinnedEnd, []row{{Key: "checkout", Score: 7}})
+	})
+	gateway := serveGateway(t, map[string][]string{scope: {shard}}, 3*time.Second)
+	for _, param := range []string{"scope", "region"} {
+		t.Run(param, func(t *testing.T) {
+			query := url.Values{param: {scope}, "tenant": {"blue"}, "window": {"5m"}}
+			body := checkHTTP(t, gateway, http.MethodGet, "/v1/top?"+query.Encode(), http.StatusOK)
+			var got map[string]any
+			if err := json.Unmarshal(body, &got); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]any{
+				param: scope, "window": "5m", "tenant": "blue", "metric_id": "json:bytes",
+				"as_of": pinnedEnd.Format(time.RFC3339), "entries": []any{map[string]any{"Key": "checkout", "Score": float64(7)}},
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("response = %s, want %+v", body, want)
+			}
+		})
+	}
+	if got := calls.Load(); got != 2 {
+		t.Errorf("worker calls = %d, want 2", got)
 	}
 }
 
@@ -176,8 +209,8 @@ func TestWorkerMetricAgreement(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			workers := []string{metricWorker(t, tc.first), metricWorker(t, tc.second)}
-			s := serveGateway(t, map[string][]string{"east": workers}, 3*time.Second)
-			body := checkHTTP(t, s, http.MethodGet, "/v1/top?region=east&window=5m", tc.status)
+			s := serveGateway(t, map[string][]string{"fabric-a": workers}, 3*time.Second)
+			body := checkHTTP(t, s, http.MethodGet, "/v1/top?scope=fabric-a&window=5m", tc.status)
 			if tc.status == http.StatusOK {
 				var got topResponse
 				if err := json.Unmarshal(body, &got); err != nil || got.MetricID != tc.wantMetric {
@@ -211,8 +244,8 @@ func TestIncompleteOrInvalidFanoutFails(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ok := worker(t, func(w http.ResponseWriter, _ *http.Request) { board(w, pinnedEnd, []row{{Key: "a", Score: 4}}) })
 			bad := worker(t, tc.fail)
-			s := serveGateway(t, map[string][]string{"east": {ok, bad}}, 3*time.Second)
-			checkHTTP(t, s, http.MethodGet, "/v1/top?region=east&window=5m", tc.want)
+			s := serveGateway(t, map[string][]string{"fabric-a": {ok, bad}}, 3*time.Second)
+			checkHTTP(t, s, http.MethodGet, "/v1/top?scope=fabric-a&window=5m", tc.want)
 		})
 	}
 }
@@ -234,10 +267,10 @@ func TestWorkersFanOutConcurrently(t *testing.T) {
 			}
 		}))
 	}
-	s := serveGateway(t, map[string][]string{"east": urls}, 5*time.Second)
+	s := serveGateway(t, map[string][]string{"fabric-a": urls}, 5*time.Second)
 	done := make(chan int, 1)
 	go func() {
-		resp, err := s.Client().Get(s.URL + "/v1/top?region=east&window=5m")
+		resp, err := s.Client().Get(s.URL + "/v1/top?scope=fabric-a&window=5m")
 		if err != nil {
 			done <- 0
 			return
@@ -267,24 +300,31 @@ func TestBadRequestsNeverReachWorkers(t *testing.T) {
 		calls.Add(1)
 		board(w, pinnedEnd, []row{})
 	})
-	s := serveGateway(t, map[string][]string{"east": {u}}, 3*time.Second)
+	s := serveGateway(t, map[string][]string{"fabric-a": {u}}, 3*time.Second)
 	for _, tc := range []struct {
 		path string
 		want int
 	}{
 		{"/v1/top?window=15m", 400},
-		{"/v1/top?region=west&window=15m", 404},
-		{"/v1/top?region=east&window=0s", 400},
-		{"/v1/top?region=east&window=90s", 400},
-		{"/v1/top?region=east&window=5m&k=101", 400},
-		{"/v1/top?region=east&window=5m&k=0", 400},
-		{"/v1/top?region=east&window=5m&k=2&k=3", 400},
-		{"/v1/top?region=east&window=5m&end=2026-04-01T12:00:00Z", 400},
+		{"/v1/top?scope=&window=15m", 400},
+		{"/v1/top?scope=+&window=15m", 400},
+		{"/v1/top?scope=fabric-a&scope=fabric-a&window=15m", 400},
+		{"/v1/top?region=fabric-a&region=fabric-a&window=15m", 400},
+		{"/v1/top?scope=fabric-a&region=fabric-a&window=15m", 400},
+		{"/v1/top?scope=fabric-a&region=fabric-b&window=15m", 400},
+		{"/v1/top?region=fabric-b&window=15m", 404},
+		{"/v1/top?scope=fabric-b&window=15m", 404},
+		{"/v1/top?scope=fabric-a&window=0s", 400},
+		{"/v1/top?scope=fabric-a&window=90s", 400},
+		{"/v1/top?scope=fabric-a&window=5m&k=101", 400},
+		{"/v1/top?scope=fabric-a&window=5m&k=0", 400},
+		{"/v1/top?scope=fabric-a&window=5m&k=2&k=3", 400},
+		{"/v1/top?scope=fabric-a&window=5m&end=2026-04-01T12:00:00Z", 400},
 		{"/not-a-route", 404},
 	} {
 		checkHTTP(t, s, http.MethodGet, tc.path, tc.want)
 	}
-	checkHTTP(t, s, http.MethodPost, "/v1/top?region=east&window=15m", 405)
+	checkHTTP(t, s, http.MethodPost, "/v1/top?scope=fabric-a&window=15m", 405)
 	if calls.Load() != 0 {
 		t.Fatal("invalid public request reached a worker")
 	}
@@ -300,8 +340,8 @@ func TestDeadlineCancelsBlockedWorker(t *testing.T) {
 			http.Error(w, "worker missed request cancellation", 500)
 		}
 	})
-	s := serveGateway(t, map[string][]string{"east": {u}}, 150*time.Millisecond)
-	checkHTTP(t, s, http.MethodGet, "/v1/top?region=east&window=15m", 504)
+	s := serveGateway(t, map[string][]string{"fabric-a": {u}}, 150*time.Millisecond)
+	checkHTTP(t, s, http.MethodGet, "/v1/top?scope=fabric-a&window=15m", 504)
 	select {
 	case <-cancelled:
 	case <-time.After(3 * time.Second):
@@ -320,10 +360,10 @@ func TestClientCancellationReachesWorker(t *testing.T) {
 			http.Error(w, "worker missed request cancellation", 500)
 		}
 	})
-	s := serveGateway(t, map[string][]string{"east": {u}}, 10*time.Second)
+	s := serveGateway(t, map[string][]string{"fabric-a": {u}}, 10*time.Second)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.URL+"/v1/top?region=east&window=15m", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.URL+"/v1/top?scope=fabric-a&window=15m", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,9 +393,9 @@ func TestClientCancellationReachesWorker(t *testing.T) {
 
 func TestInvalidRoutes(t *testing.T) {
 	for _, routes := range []map[string][]string{
-		{}, {"east": {}}, {"east": {"://bad-url"}},
-		{"east": {"http://one", "http://one/"}},
-		{"east": {"http://one"}, "west": {"http://one"}},
+		{}, {"fabric-a": {}}, {"fabric-a": {"://bad-url"}},
+		{"fabric-a": {"http://one", "http://one/"}},
+		{"fabric-a": {"http://one"}, "fabric-b": {"http://one"}},
 	} {
 		if _, err := newGateway(routes, http.DefaultClient, time.Now, time.Second); err == nil {
 			t.Errorf("accepted invalid routes %v", routes)
@@ -369,10 +409,10 @@ func TestLoadRoutes(t *testing.T) {
 		data string
 		ok   bool
 	}{
-		{`{"east":["http://worker1","https://worker2"],"west":["http://worker3"]}`, true},
-		{`{"east":["http://worker1"],"east":["http://worker2"]}`, false},
-		{`{"east":null}`, false},
-		{`{"east":["http://worker1"]} {}`, false},
+		{`{"fabric-a":["http://worker1","https://worker2"],"fabric-b":["http://worker3"]}`, true},
+		{`{"fabric-a":["http://worker1"],"fabric-a":["http://worker2"]}`, false},
+		{`{"fabric-a":null}`, false},
+		{`{"fabric-a":["http://worker1"]} {}`, false},
 	} {
 		if err := os.WriteFile(file, []byte(tc.data), 0600); err != nil {
 			t.Fatal(err)
@@ -381,7 +421,7 @@ func TestLoadRoutes(t *testing.T) {
 		if (err == nil) != tc.ok {
 			t.Fatalf("loadRoutes(%s) error=%v", tc.data, err)
 		}
-		if tc.ok && (len(routes["east"]) != 2 || len(routes["west"]) != 1) {
+		if tc.ok && (len(routes["fabric-a"]) != 2 || len(routes["fabric-b"]) != 1) {
 			t.Fatalf("unexpected routes %v", routes)
 		}
 	}

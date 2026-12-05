@@ -160,9 +160,9 @@ func TestRingWorkerReadersPinAllGroups(t *testing.T) {
 				}
 				view := r.View()
 				tenant, errT := view.Top("a", 5*time.Minute)
-				region, errR := view.Top("", 5*time.Minute)
-				if errT != nil || errR != nil || !slices.Equal(tenant.Entries(), region.Entries()) {
-					t.Errorf("inconsistent publication: tenant=%v region=%v", tenant.Entries(), region.Entries())
+				allTenants, errAll := view.Top("", 5*time.Minute)
+				if errT != nil || errAll != nil || !slices.Equal(tenant.Entries(), allTenants.Entries()) {
+					t.Errorf("inconsistent publication: tenant=%v allTenants=%v", tenant.Entries(), allTenants.Entries())
 					return
 				}
 			}

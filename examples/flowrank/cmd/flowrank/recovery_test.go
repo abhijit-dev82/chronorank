@@ -79,7 +79,7 @@ func TestHandoffAndRestart(t *testing.T) {
 					}
 					all, err := v.Top("", width)
 					if err != nil || all.Len() != 1 || all.At(0).Key != "flow" || all.At(0).Score != want+20 {
-						t.Fatalf("region width %s: got %+v, %v; want %d", width, all.Entries(), err, want+20)
+						t.Fatalf("all-tenant width %s: got %+v, %v; want %d", width, all.Entries(), err, want+20)
 					}
 				}
 			})
@@ -96,7 +96,7 @@ func TestHandoffAndRestart(t *testing.T) {
 			}
 			all, err := r.View().Top("", 4*time.Hour)
 			if err != nil || all.Len() != 1 || all.At(0).Score != 151 {
-				t.Fatalf("region next minute: %+v, %v", all.Entries(), err)
+				t.Fatalf("all-tenant next minute: %+v, %v", all.Entries(), err)
 			}
 		})
 	}

@@ -1,4 +1,4 @@
-// Command rankquery serves region-scoped Top-K queries from key-disjoint
+// Command rankquery serves Top-K queries for named scopes from key-disjoint
 // worker boards. Worker endpoints are assigned in the JSON routes file.
 package main
 
@@ -13,7 +13,7 @@ import (
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:8090", "HTTP listen address")
-	routesFile := flag.String("routes", "", "JSON file mapping each region name to its worker base URLs")
+	routesFile := flag.String("routes", "", "JSON file mapping each scope name to its worker base URLs")
 	timeout := flag.Duration("timeout", 2*time.Second, "overall worker query deadline")
 	flag.Parse()
 	if *routesFile == "" || flag.NArg() != 0 {

@@ -63,20 +63,20 @@ Take these six events from one UTC day and a published view as of 10:33. The ali
 
 The rolling reader merges scores for **every key** in complete base buckets, adds the events inside the clipped edges, and selects Top-K from those totals. A key below K in several buckets can still win overall. Work scales with the distinct keys in complete buckets and the events in up to two boundary buckets. When the requested interval exactly matches an aligned bucket, the reader can return its cached Top-K.
 
-## How the regional service serves 5-minute and 15-minute rankings
+## How the gateway serves 5-minute and 15-minute rankings by scope
 
-The default worker backend uses a sparse table indexed by UTC minute. Each minute contains scores by group and key. In the flow example a sample updates its tenant group and a region-wide group for its shard. For integer `SUM`, publishing the next minute adds entering minute totals and subtracts expiring totals for each configured width. Late writes to retained minutes are incorporated at publication. `MAX` and floating-point `SUM` rebuild from the retained minute aggregates. One atomic swap exposes all group and window rankings for the same exclusive end time. [Minute aggregation](../internal/minute) · [Flow worker](../examples/flowrank)
+The default worker backend uses a sparse table indexed by UTC minute. Each minute contains scores by group and key. In the flow example a sample updates its tenant group and an all-tenant group for its shard. For integer `SUM`, publishing the next minute adds entering minute totals and subtracts expiring totals for each configured width. Late writes to retained minutes are incorporated at publication. `MAX` and floating-point `SUM` rebuild from the retained minute aggregates. One atomic swap exposes all group and window rankings for the same exclusive end time. [Minute aggregation](../internal/minute) · [Flow worker](../examples/flowrank)
 
-With `-engine rings`, the worker maintains the configured physical ring hierarchy for each active tenant and a separate hierarchy for regional totals. The service assigns each event to its UTC minute because the HTTP contract accepts whole-minute endpoints. Publication flushes every group at the same logical minute and swaps one pointer to the set of pinned views. A window matching an aligned bucket returns its cached board. Other windows merge complete base buckets and clip the edges at read time. After a group's final event falls outside retention, publication releases its engine and goroutines. This backend retains event records and runs a writer and publisher per active group. [Worker implementation](../examples/flowrank/cmd/flowrank/boards.go)
+With `-engine rings`, the worker maintains the configured physical ring hierarchy for each active tenant and a separate hierarchy for all-tenant shard totals. The service assigns each event to its UTC minute because the HTTP contract accepts whole-minute endpoints. Publication flushes every group at the same logical minute and swaps one pointer to the set of pinned views. A window matching an aligned bucket returns its cached board. Other windows merge complete base buckets and clip the edges at read time. After a group's final event falls outside retention, publication releases its engine and goroutines. This backend retains event records and runs a writer and publisher per active group. [Worker implementation](../examples/flowrank/cmd/flowrank/boards.go)
 
 ```mermaid
 flowchart TD
-    G["Gateway pins selected region and UTC minute<br/>Example: 15m ending at 10:32"]
+    G["Gateway selects workers for scope fabric-a<br/>15m ending at 10:32 UTC"]
     G --> A["Worker A<br/>Published Top-K for 10:17–10:32"]
     G --> B["Worker B<br/>Published Top-K for 10:17–10:32"]
     A --> M["Check both end times and merge<br/>sorted lists with a max-heap"]
     B --> M
-    M --> R["One regional Top-K"]
+    M --> R["One Top-K for fabric-a"]
 ```
 
-At 10:32:40 the gateway requests the completed window **[10:17, 10:32)** from each worker in the selected region. Supplying a tenant selects that tenant's group on each worker. The default backend answers from precomputed boards. The gateway requires every worker to return the pinned minute and returns an error if one cannot serve it. Exact merging requires every contribution to a given ranked key in that region to reach the same worker, including contributions from different tenants when querying region-wide totals. [Regional query gateway](../cmd/rankquery)
+At 10:32:40 the gateway requests the completed window **[10:17, 10:32)** from each worker mapped to the requested scope in the route file. Supplying a tenant selects that tenant's group on each worker. The default backend answers from precomputed boards. The gateway requires every worker to return the pinned minute and returns an error if one cannot serve it. Exact merging requires every contribution to a given ranked key in that scope to reach the same worker, including contributions from different tenants when querying the all-tenant board. [Query gateway](../cmd/rankquery)

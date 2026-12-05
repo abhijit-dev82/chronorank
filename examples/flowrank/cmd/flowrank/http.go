@@ -72,7 +72,7 @@ func workerHandler(rank workerRanker, ready *atomic.Bool, metricID string) http.
 			return
 		}
 		if values, ok := q["tenant"]; ok && (len(values) != 1 || values[0] == "") {
-			http.Error(w, "provide one nonempty tenant or omit it for the region", http.StatusBadRequest)
+			http.Error(w, "provide one nonempty tenant or omit it to include all tenants", http.StatusBadRequest)
 			return
 		}
 		// Pin one immutable generation for both the boundary and the ranking.

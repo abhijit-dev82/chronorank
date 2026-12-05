@@ -17,7 +17,7 @@ Applications import `github.com/abhijit-dev82/chronorank/pkg/chronorank`. The pu
 | [internal/ring](internal/ring) | Hierarchical rings, timestamped events and atomic publication for arbitrary endpoints |
 | [internal/minute](internal/minute) | Sparse minute buckets and grouped trailing-window leaderboards |
 | [internal/topk](internal/topk) and [internal/score](internal/score) | Heap selection, sorted shard merging and shared aggregation rules |
-| [cmd/rankquery](cmd/rankquery) | Executable entry point for the [regional query service](internal/query), using the [worker HTTP contract](internal/rankapi) |
+| [cmd/rankquery](cmd/rankquery) | Executable entry point for the [query gateway](internal/query), using the [worker HTTP contract](internal/rankapi) |
 | [examples/flowrank/cmd/flowrank](examples/flowrank/cmd/flowrank) | Kafka/PostgreSQL worker command in the [example module](examples/flowrank) |
 | [cmd/benchmarks](cmd/benchmarks) | Executable benchmarks for sizing the minute ranker and raw engine |
 | [internal/benchmarks/redis](internal/benchmarks/redis) | Optional comparison with Redis sorted sets |
@@ -175,15 +175,15 @@ The read workload has four populated base buckets. The write workload rotates th
 
 ## Running a ranking service
 
-`rankquery` is the HTTP front end for regional rankings. A client chooses a region, a window and K. The service queries the workers assigned to that region in parallel and merges their local Top-K results for the same completed UTC minute. The example below requests the ten highest-scoring flows across all tenants in Region 1.
+`rankquery` routes each request by `scope`, a name you assign to a set of shards. A scope can identify a fabric, cluster, or application. The worker configuration selects the metric used to rank keys. To find the ten highest-scoring flows in `fabric-a`, the gateway queries that scope’s workers in parallel and merges their results for the same completed UTC minute.
 
 ```sh
 go run ./cmd/rankquery -routes examples/flowrank/routes.example.json
 # From a second terminal, with the ranking workers running:
-curl -fsS 'http://127.0.0.1:8090/v1/top?region=region-1&window=15m&k=10'
+curl -fsS 'http://127.0.0.1:8090/v1/top?scope=fabric-a&window=15m&k=10'
 ```
 
-Each example worker consumes one Kafka topic and publishes both tenant and region-wide flow totals. On restart it recovers contributions and per-partition next offsets from one PostgreSQL snapshot, catches up to Kafka, then serves rankings. Kafka and PostgreSQL drivers live in the worker example module. The query service and the ranking library use the standard library. [Worker setup, regional routing and recovery](examples/flowrank/README.md)
+Each example worker consumes one Kafka topic and publishes both per-tenant and all-tenant flow totals for its shard. On restart it recovers contributions and per-partition next offsets from one PostgreSQL snapshot, catches up to Kafka, then serves rankings. Kafka and PostgreSQL drivers live in the worker example module. The query service and the ranking library use the standard library. [Worker setup, scope routing and recovery](examples/flowrank/README.md)
 
 For multi-tenant flow dashboards, the sizing note models a four-hour horizon from admitted sample rate and flow churn and includes measured process CPU and memory. [Sizing multi-tenant flow rankings](docs/capacity.md)
 

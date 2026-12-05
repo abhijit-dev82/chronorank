@@ -91,7 +91,7 @@ func follow(ctx context.Context, src source, next cursors, apply func(message) e
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	// Region workers can start at different times. Recalculate the next UTC
+	// Workers can start at different times. Recalculate the next UTC
 	// boundary after each tick so they all target the same exclusive end.
 	var timer *time.Timer
 	if tick == nil {
@@ -174,7 +174,7 @@ func recoverAndFollow(ctx context.Context, a archive, src source, rank workerRan
 		if err != nil {
 			return err
 		}
-		// Each topic belongs to one region. The empty group is reserved for
+		// Each topic belongs to one scope. The empty group is reserved for
 		// totals across its tenants, including flows shared by several tenants.
 		_, err = rank.WriteBatch([]chronorank.WindowEvent[int64]{
 			{At: s.At, Group: s.Tenant, Key: s.Flow, Score: value},

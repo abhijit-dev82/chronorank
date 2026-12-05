@@ -58,7 +58,7 @@ func newWorkerRanker(engine string, retention time.Duration, periods []time.Dura
 			Retention: retention, Periods: slices.Clone(periods), MaxK: rankapi.MaxK,
 			ManualFlush: true, Now: r.now,
 		}
-		// Construct the regional engine now so invalid periods fail at startup,
+		// Construct the all-tenant engine now so invalid periods fail at startup,
 		// including on a shard without any observations.
 		if _, err := r.group(""); err != nil {
 			return nil, nil, err

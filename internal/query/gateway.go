@@ -1,4 +1,4 @@
-// Package query serves regional rankings by merging worker boards at a shared minute.
+// Package query serves rankings for named scopes by merging worker boards at a shared minute.
 package query
 
 import (
@@ -31,10 +31,10 @@ type gateway struct {
 	client  *http.Client
 	now     func() time.Time
 	timeout time.Duration
-	slots   chan struct{} // shared across simultaneous queries and regions
+	slots   chan struct{} // shared across simultaneous queries and scopes
 }
 
-// New loads the regional worker routes and constructs the public HTTP handler.
+// New loads the scope-to-worker routes and constructs the public HTTP handler.
 func New(routesFile string, timeout time.Duration) (http.Handler, error) {
 	routes, err := loadRoutes(routesFile)
 	if err != nil {
@@ -51,22 +51,23 @@ func newGateway(routes map[string][]string, client *http.Client, now func() time
 	if err != nil {
 		return nil, err
 	}
-	// A worker's redirect could move a query outside its assigned region.
+	// A worker's redirect could move a query outside its assigned scope.
 	c := *client
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &gateway{normalized, &c, now, timeout, make(chan struct{}, maxFanout)}, nil
 }
 
-type regionalQuery struct {
-	region, window, tenant string
-	end                    time.Time
-	k                      int
+type topQuery struct {
+	window, tenant string
+	end            time.Time
+	k              int
 }
 
 type result struct {
-	Region string `json:"region"`
-	Window string `json:"window"`
-	Tenant string `json:"tenant,omitempty"`
+	Scope        string `json:"scope,omitempty"`
+	LegacyRegion string `json:"region,omitempty"`
+	Window       string `json:"window"`
+	Tenant       string `json:"tenant,omitempty"`
 	rankapi.Board
 }
 
@@ -87,7 +88,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for field, values := range params {
-		if field != "region" && field != "tenant" && field != "window" && field != "k" {
+		if field != "scope" && field != "region" && field != "tenant" && field != "window" && field != "k" {
 			replyError(w, http.StatusBadRequest, "unknown query parameter")
 			return
 		}
@@ -96,9 +97,18 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	region := params.Get("region")
-	if strings.TrimSpace(region) == "" {
-		replyError(w, http.StatusBadRequest, "region is required")
+	// Existing v1 clients use "region" in both the request and response.
+	scope, legacyRegion := params.Get("scope"), params.Get("region")
+	if scope != "" && legacyRegion != "" {
+		replyError(w, http.StatusBadRequest, "provide only one of scope and region")
+		return
+	}
+	route := scope
+	if route == "" {
+		route = legacyRegion
+	}
+	if strings.TrimSpace(route) == "" {
+		replyError(w, http.StatusBadRequest, "scope is required")
 		return
 	}
 	_, k, err := rankapi.ParseWindowK(params)
@@ -106,12 +116,12 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	workers, ok := g.routes[region]
+	workers, ok := g.routes[route]
 	if !ok {
-		replyError(w, http.StatusNotFound, "unknown region")
+		replyError(w, http.StatusNotFound, "unknown scope")
 		return
 	}
-	q := regionalQuery{region: region, window: params.Get("window"), tenant: params.Get("tenant"), end: end, k: k}
+	q := topQuery{window: params.Get("window"), tenant: params.Get("tenant"), end: end, k: k}
 	ctx, cancel := context.WithTimeout(r.Context(), g.timeout)
 	defer cancel()
 	board, err := g.gather(ctx, workers, q)
@@ -128,7 +138,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(result{Region: q.region, Window: q.window, Tenant: q.tenant, Board: *board})
+	_ = json.NewEncoder(w).Encode(result{Scope: scope, LegacyRegion: legacyRegion, Window: q.window, Tenant: q.tenant, Board: *board})
 }
 
 func replyError(w http.ResponseWriter, status int, message string) {
@@ -146,7 +156,7 @@ func (e *workerError) Error() string { return e.text }
 
 // An error from any worker cancels outstanding requests. The gateway does
 // not emit a response body until every contribution has been validated.
-func (g *gateway) gather(ctx context.Context, workers []string, q regionalQuery) (*rankapi.Board, error) {
+func (g *gateway) gather(ctx context.Context, workers []string, q topQuery) (*rankapi.Board, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	params := url.Values{"window": {q.window}, "end": {q.end.Format(time.RFC3339)}, "k": {strconv.Itoa(q.k)}}
@@ -195,7 +205,7 @@ func (g *gateway) gather(ctx context.Context, workers []string, q regionalQuery)
 	// entries, including those that would be dropped by the final limit.
 	seen := make(map[string]struct{})
 	shards := make([][]chronorank.RankEntry[int64], len(boards))
-	metricID := boards[0].MetricID // Routes require at least one worker per region.
+	metricID := boards[0].MetricID // Routes require at least one worker per scope.
 	for i, board := range boards {
 		if board.MetricID != metricID {
 			return nil, &workerError{http.StatusBadGateway, "workers rank different metrics"}
@@ -215,7 +225,7 @@ func (g *gateway) gather(ctx context.Context, workers []string, q regionalQuery)
 	return &rankapi.Board{MetricID: metricID, AsOf: q.end, Entries: best}, ctx.Err()
 }
 
-func (g *gateway) fetch(ctx context.Context, endpoint string, q regionalQuery, totalBytes *atomic.Int64) (*rankapi.Board, error) {
+func (g *gateway) fetch(ctx context.Context, endpoint string, q topQuery, totalBytes *atomic.Int64) (*rankapi.Board, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err

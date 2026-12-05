@@ -13,28 +13,28 @@ import (
 	"strings"
 )
 
-// Each region routes to a disjoint set of worker endpoints. Normalize the
+// Each scope routes to a disjoint set of worker endpoints. Normalize the
 // scheme, host, default port and path before checking for duplicate workers.
 func normalizeRoutes(routes map[string][]string) (map[string][]string, error) {
 	if len(routes) == 0 {
-		return nil, fmt.Errorf("routes must contain at least one region")
+		return nil, fmt.Errorf("routes must contain at least one scope")
 	}
 	normalized := make(map[string][]string, len(routes))
 	owners := make(map[string]string)
-	for region, workers := range routes {
-		if region == "" || region != strings.TrimSpace(region) || len(workers) == 0 {
-			return nil, fmt.Errorf("region %q requires a name and at least one worker", region)
+	for scope, workers := range routes {
+		if scope == "" || scope != strings.TrimSpace(scope) || len(workers) == 0 {
+			return nil, fmt.Errorf("scope %q requires a name and at least one worker", scope)
 		}
 		for _, worker := range workers {
 			base, err := normalizeWorkerURL(worker)
 			if err != nil {
-				return nil, fmt.Errorf("region %q: %w", region, err)
+				return nil, fmt.Errorf("scope %q: %w", scope, err)
 			}
 			if owner, exists := owners[base]; exists {
-				return nil, fmt.Errorf("worker %q appears more than once (regions %q and %q)", base, owner, region)
+				return nil, fmt.Errorf("worker %q appears more than once (scopes %q and %q)", base, owner, scope)
 			}
-			owners[base] = region
-			normalized[region] = append(normalized[region], base)
+			owners[base] = scope
+			normalized[scope] = append(normalized[scope], base)
 		}
 	}
 	return normalized, nil
@@ -85,7 +85,7 @@ func loadRoutes(filename string) (map[string][]string, error) {
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	if token, err := d.Token(); err != nil || token != json.Delim('{') {
-		return nil, fmt.Errorf("expected a JSON object mapping regions to worker URLs")
+		return nil, fmt.Errorf("expected a JSON object mapping scopes to worker URLs")
 	}
 	routes := make(map[string][]string)
 	for d.More() {
@@ -93,18 +93,18 @@ func loadRoutes(filename string) (map[string][]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		region, ok := token.(string)
+		scope, ok := token.(string)
 		if !ok {
-			return nil, fmt.Errorf("expected a region name")
+			return nil, fmt.Errorf("expected a scope name")
 		}
-		if _, exists := routes[region]; exists {
-			return nil, fmt.Errorf("duplicate region %q", region)
+		if _, exists := routes[scope]; exists {
+			return nil, fmt.Errorf("duplicate scope %q", scope)
 		}
 		var targets []string
 		if err := d.Decode(&targets); err != nil {
 			return nil, err
 		}
-		routes[region] = targets
+		routes[scope] = targets
 	}
 	if _, err := d.Token(); err != nil {
 		return nil, err
