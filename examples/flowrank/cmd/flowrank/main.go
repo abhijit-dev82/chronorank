@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/abhijit-dev82/chronorank/services/registryclient"
 	_ "github.com/lib/pq"
 )
 
@@ -30,6 +31,10 @@ func run(ctx context.Context) error {
 	grpcListen := flag.String("grpc-listen", "127.0.0.1:9091", "gRPC listen address for the query gateway")
 	grpcCert := flag.String("grpc-cert", "", "PEM certificate chain for gRPC TLS")
 	grpcKey := flag.String("grpc-key", "", "PEM private key for gRPC TLS")
+	registry := flag.String("registry", "", "gRPC registry endpoint for worker self-registration")
+	scope := flag.String("scope", "", "ranking scope served by this worker")
+	shardID := flag.String("shard-id", "", "stable logical shard ID within the scope")
+	advertise := flag.String("advertise", "", "grpc:// or grpcs:// worker endpoint reachable from the query gateway")
 	retention := flag.Duration("retention", 4*time.Hour, "ranking history (whole minutes)")
 	engine := flag.String("engine", "minute", "ranking backend: minute or rings")
 	var periods []time.Duration
@@ -43,6 +48,9 @@ func run(ctx context.Context) error {
 	descriptor := flag.String("proto-descriptor", "", "binary FileDescriptorSet including imports (protobuf serving)")
 	messageName := flag.String("proto-message", "", "fully qualified protobuf message name (protobuf serving)")
 	flag.Parse()
+	if *mode != "serve" && (*registry != "" || *scope != "" || *shardID != "" || *advertise != "") {
+		return fmt.Errorf("worker registration flags require -mode serve")
+	}
 	if *format != "json" && *format != "protobuf" {
 		return fmt.Errorf("unknown metric format %q", *format)
 	}
@@ -68,6 +76,13 @@ func run(ctx context.Context) error {
 		}
 		return follow(ctx, f, next, func(m message) error { return a.append(ctx, m) }, nil, nil, nil)
 	case "serve":
+		reg, err := newWorkerRegistration(*registry, *scope, *shardID, *advertise, os.Getenv(registryclient.TokenEnv))
+		if err != nil {
+			return err
+		}
+		if reg != nil {
+			defer reg.conn.Close()
+		}
 		p, err := newProjection(*format, *field, *descriptor, *messageName)
 		if err != nil {
 			return err
@@ -78,14 +93,22 @@ func run(ctx context.Context) error {
 		}
 		defer closeRanker()
 		var ready atomic.Bool
-		rpcServer, err := newRPCServer(r, &ready, p.id, *grpcCert, *grpcKey)
+		rpcServer, err := newRPCServer(r, &ready, p.id, *scope, *grpcCert, *grpcKey)
 		if err != nil {
 			return err
 		}
 		server := &http.Server{Addr: *listen, Handler: workerHandler(r, &ready, p.id), ReadHeaderTimeout: 5 * time.Second}
 		return serveWorker(ctx, server, rpcServer, *grpcListen, func(ctx context.Context) error {
+			caughtUp := make(chan struct{})
+			if reg != nil {
+				stop := reg.start(ctx, caughtUp)
+				defer stop()
+			}
 			defer ready.Store(false)
-			return recoverAndFollow(ctx, a, f, r, *retention, p, time.Now, nil, func() { ready.Store(true) })
+			return recoverAndFollow(ctx, a, f, r, *retention, p, time.Now, nil, func() {
+				ready.Store(true)
+				close(caughtUp)
+			})
 		})
 	default:
 		return fmt.Errorf("unknown mode %q", *mode)

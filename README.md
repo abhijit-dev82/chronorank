@@ -177,6 +177,8 @@ The read workload has four populated base buckets. The write workload rotates th
 
 `rankquery` routes each request by `scope`, a name you assign to a set of shards. A scope can identify a fabric, cluster, or application. The worker configuration selects the metric used to rank keys. To find the ten highest-scoring flows in `fabric-a`, the gateway sends a gRPC `TopK` request to each shard configured for that scope, pins all requests to the same completed UTC minute, and returns the merged Top-10 as HTTP JSON.
 
+Workers can register their scope, stable shard ID and gRPC address with a running gateway. The gateway persists membership and waits for all expected shards to report ready, including after a restart. To enable discovery, give the gateway `-registry-listen` and `-registry-state`. The `-routes` option below loads a static configuration. [Add, restart and retire a shard](examples/flowrank/README.md#register-workers-automatically)
+
 ```sh
 go -C services run ./cmd/rankquery -routes ../examples/flowrank/routes.example.json
 # From a second terminal, with the ranking workers running:

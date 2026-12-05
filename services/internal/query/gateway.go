@@ -35,11 +35,13 @@ const (
 
 // Gateway serves the HTTP client API and owns one reusable gRPC channel per shard.
 type Gateway struct {
-	routes  map[string][]workerv1.RankingWorkerClient
-	conns   []*grpc.ClientConn
-	now     func() time.Time
-	timeout time.Duration
-	slots   chan struct{} // shared across simultaneous queries and scopes
+	workerv1.UnimplementedShardRegistryServer
+	registry *registry // nil when using the static route file
+	routes   map[string][]workerv1.RankingWorkerClient
+	conns    []*grpc.ClientConn
+	now      func() time.Time
+	timeout  time.Duration
+	slots    chan struct{} // shared across simultaneous queries and scopes
 }
 
 // New loads the scope routes and creates idle channels. A shard receives its first
@@ -64,16 +66,10 @@ func newGateway(routes map[string][]string, now func() time.Time, timeout time.D
 		timeout: timeout, slots: make(chan struct{}, maxFanout)}
 	for scope, endpoints := range normalized {
 		for _, endpoint := range endpoints {
-			var creds credentials.TransportCredentials = insecure.NewCredentials()
-			if endpoint.tls {
-				creds = credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
-			}
-			target := url.URL{Scheme: "passthrough", Path: "/" + endpoint.address}
-			conn, err := grpc.NewClient(target.String(), grpc.WithTransportCredentials(creds),
-				grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxWorkerBytes)))
+			conn, err := dialWorker(endpoint)
 			if err != nil {
 				g.Close()
-				return nil, fmt.Errorf("configure worker %q: %w", endpoint.address, err)
+				return nil, fmt.Errorf("configure worker %q: %w", endpoint.Address, err)
 			}
 			g.conns = append(g.conns, conn)
 			g.routes[scope] = append(g.routes[scope], workerv1.NewRankingWorkerClient(conn))
@@ -82,8 +78,20 @@ func newGateway(routes map[string][]string, now func() time.Time, timeout time.D
 	return g, nil
 }
 
+func dialWorker(endpoint workerEndpoint) (*grpc.ClientConn, error) {
+	var creds credentials.TransportCredentials = insecure.NewCredentials()
+	if endpoint.TLS {
+		creds = credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
+	}
+	return grpc.NewClient(endpoint.Target(), grpc.WithTransportCredentials(creds),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxWorkerBytes)))
+}
+
 // Close releases the gateway's worker connections.
 func (g *Gateway) Close() error {
+	if g.registry != nil {
+		return g.registry.close()
+	}
 	var err error
 	for _, conn := range g.conns {
 		err = errors.Join(err, conn.Close())
@@ -144,12 +152,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	workers, ok := g.routes[route]
-	if !ok {
-		replyError(w, http.StatusNotFound, "unknown scope")
+	workers, version, routeErr := g.resolve(route)
+	if routeErr != nil {
+		replyError(w, routeErr.status, routeErr.text)
 		return
 	}
-	request := &workerv1.TopKRequest{End: timestamppb.New(end), WindowMinutes: int64(width / time.Minute), K: uint32(k)}
+	request := &workerv1.TopKRequest{Scope: route, End: timestamppb.New(end), WindowMinutes: int64(width / time.Minute), K: uint32(k)}
 	if tenant := params.Get("tenant"); tenant != "" {
 		if !utf8.ValidString(tenant) {
 			replyError(w, http.StatusBadRequest, "tenant must be valid UTF-8")
@@ -160,6 +168,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), g.timeout)
 	defer cancel()
 	board, err := g.gather(ctx, workers, request)
+	if g.registry != nil && !g.registry.current(route, version, g.now) {
+		replyError(w, http.StatusServiceUnavailable, "shard membership changed or expired during query")
+		return
+	}
 	if err != nil {
 		status := http.StatusServiceUnavailable
 		var failure *workerError

@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package chronorank.worker.v1;
 
+import "google/protobuf/empty.proto";
 import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/abhijit-dev82/chronorank/services/api/worker/v1;workerv1";
@@ -12,6 +13,38 @@ service RankingWorker {
   rpc TopK(TopKRequest) returns (TopKResponse);
 }
 
+// The gateway hosts this worker-facing service when registration is enabled.
+service ShardRegistry {
+  // Announces one logical shard in one scope, or renews its existing lease.
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  // Removes a shard from the scope's expected membership.
+  rpc Retire(RetireRequest) returns (google.protobuf.Empty);
+}
+
+message HeartbeatRequest {
+  string scope = 1;
+  // Stable across process restarts. Together with scope, identifies the shard.
+  string shard_id = 2;
+  // Unique to one running process. Reuse this ID for all its renewals.
+  string instance_id = 3;
+  // Worker gRPC URL reachable by the gateway, including scheme and port.
+  string endpoint = 4;
+  // False while rebuilding. The shard still counts toward scope completeness.
+  bool ready = 5;
+}
+
+message HeartbeatResponse {
+  // Lifetime of the renewed lease. Send the next heartbeat before it expires.
+  int64 lease_millis = 1;
+}
+
+message RetireRequest {
+  string scope = 1;
+  string shard_id = 2;
+  // The retiring instance. An operator may omit this to retire an expired lease.
+  string instance_id = 3;
+}
+
 message TopKRequest {
   // Exclusive end of the requested window, pinned to a UTC minute boundary.
   google.protobuf.Timestamp end = 1;
@@ -19,6 +52,8 @@ message TopKRequest {
   uint32 k = 3;
   // Omit this field to query the shard's all-tenant board.
   optional string tenant = 4;
+  // Scope selected by the gateway. Earlier gateways omit this field.
+  string scope = 5;
 }
 
 message TopKResponse {

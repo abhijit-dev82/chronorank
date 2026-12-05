@@ -11,6 +11,7 @@ import (
 	grpc "google.golang.org/grpc"
 	codes "google.golang.org/grpc/codes"
 	status "google.golang.org/grpc/status"
+	emptypb "google.golang.org/protobuf/types/known/emptypb"
 )
 
 // This is a compile-time assertion to ensure that this generated file
@@ -120,6 +121,154 @@ var RankingWorker_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "TopK",
 			Handler:    _RankingWorker_TopK_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
+	Metadata: "api/worker/v1/worker.proto",
+}
+
+const (
+	ShardRegistry_Heartbeat_FullMethodName = "/chronorank.worker.v1.ShardRegistry/Heartbeat"
+	ShardRegistry_Retire_FullMethodName    = "/chronorank.worker.v1.ShardRegistry/Retire"
+)
+
+// ShardRegistryClient is the client API for ShardRegistry service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// The gateway hosts this worker-facing service when registration is enabled.
+type ShardRegistryClient interface {
+	// Announces one logical shard in one scope, or renews its existing lease.
+	Heartbeat(ctx context.Context, in *HeartbeatRequest, opts ...grpc.CallOption) (*HeartbeatResponse, error)
+	// Removes a shard from the scope's expected membership.
+	Retire(ctx context.Context, in *RetireRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+}
+
+type shardRegistryClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewShardRegistryClient(cc grpc.ClientConnInterface) ShardRegistryClient {
+	return &shardRegistryClient{cc}
+}
+
+func (c *shardRegistryClient) Heartbeat(ctx context.Context, in *HeartbeatRequest, opts ...grpc.CallOption) (*HeartbeatResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(HeartbeatResponse)
+	err := c.cc.Invoke(ctx, ShardRegistry_Heartbeat_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *shardRegistryClient) Retire(ctx context.Context, in *RetireRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, ShardRegistry_Retire_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ShardRegistryServer is the server API for ShardRegistry service.
+// All implementations must embed UnimplementedShardRegistryServer
+// for forward compatibility.
+//
+// The gateway hosts this worker-facing service when registration is enabled.
+type ShardRegistryServer interface {
+	// Announces one logical shard in one scope, or renews its existing lease.
+	Heartbeat(context.Context, *HeartbeatRequest) (*HeartbeatResponse, error)
+	// Removes a shard from the scope's expected membership.
+	Retire(context.Context, *RetireRequest) (*emptypb.Empty, error)
+	mustEmbedUnimplementedShardRegistryServer()
+}
+
+// UnimplementedShardRegistryServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedShardRegistryServer struct{}
+
+func (UnimplementedShardRegistryServer) Heartbeat(context.Context, *HeartbeatRequest) (*HeartbeatResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Heartbeat not implemented")
+}
+func (UnimplementedShardRegistryServer) Retire(context.Context, *RetireRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method Retire not implemented")
+}
+func (UnimplementedShardRegistryServer) mustEmbedUnimplementedShardRegistryServer() {}
+func (UnimplementedShardRegistryServer) testEmbeddedByValue()                       {}
+
+// UnsafeShardRegistryServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to ShardRegistryServer will
+// result in compilation errors.
+type UnsafeShardRegistryServer interface {
+	mustEmbedUnimplementedShardRegistryServer()
+}
+
+func RegisterShardRegistryServer(s grpc.ServiceRegistrar, srv ShardRegistryServer) {
+	// If the following call panics, it indicates UnimplementedShardRegistryServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&ShardRegistry_ServiceDesc, srv)
+}
+
+func _ShardRegistry_Heartbeat_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(HeartbeatRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ShardRegistryServer).Heartbeat(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ShardRegistry_Heartbeat_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ShardRegistryServer).Heartbeat(ctx, req.(*HeartbeatRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ShardRegistry_Retire_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RetireRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ShardRegistryServer).Retire(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ShardRegistry_Retire_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ShardRegistryServer).Retire(ctx, req.(*RetireRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// ShardRegistry_ServiceDesc is the grpc.ServiceDesc for ShardRegistry service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var ShardRegistry_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "chronorank.worker.v1.ShardRegistry",
+	HandlerType: (*ShardRegistryServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "Heartbeat",
+			Handler:    _ShardRegistry_Heartbeat_Handler,
+		},
+		{
+			MethodName: "Retire",
+			Handler:    _ShardRegistry_Retire_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -23,9 +23,10 @@ type rankingWorker struct {
 	rank     workerRanker
 	ready    *atomic.Bool
 	metricID string
+	scope    string
 }
 
-func newRPCServer(rank workerRanker, ready *atomic.Bool, metricID, certFile, keyFile string) (*grpc.Server, error) {
+func newRPCServer(rank workerRanker, ready *atomic.Bool, metricID, scope, certFile, keyFile string) (*grpc.Server, error) {
 	var options []grpc.ServerOption
 	if (certFile == "") != (keyFile == "") {
 		return nil, errors.New("configure both -grpc-cert and -grpc-key for TLS")
@@ -38,7 +39,7 @@ func newRPCServer(rank workerRanker, ready *atomic.Bool, metricID, certFile, key
 		options = append(options, grpc.Creds(creds))
 	}
 	server := grpc.NewServer(options...)
-	workerv1.RegisterRankingWorkerServer(server, &rankingWorker{rank: rank, ready: ready, metricID: metricID})
+	workerv1.RegisterRankingWorkerServer(server, &rankingWorker{rank: rank, ready: ready, metricID: metricID, scope: scope})
 	return server, nil
 }
 
@@ -54,6 +55,9 @@ func pinnedTop(rank workerRanker, tenant string, width time.Duration, end time.T
 }
 
 func (w *rankingWorker) TopK(ctx context.Context, q *workerv1.TopKRequest) (*workerv1.TopKResponse, error) {
+	if q.GetScope() != "" && w.scope != "" && q.Scope != w.scope {
+		return nil, status.Error(codes.FailedPrecondition, "worker does not serve the requested scope")
+	}
 	if !w.ready.Load() {
 		return nil, status.Error(codes.Unavailable, "rebuilding")
 	}

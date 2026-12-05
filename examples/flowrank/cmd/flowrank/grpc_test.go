@@ -35,7 +35,7 @@ func TestWorkerTopKOverGRPC(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ready atomic.Bool
-	server, err := newRPCServer(rank, &ready, "json:packets", "", "")
+	server, err := newRPCServer(rank, &ready, "json:packets", "fabric-a", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +63,7 @@ func TestWorkerTopKOverGRPC(t *testing.T) {
 		t.Fatalf("scope board: %v, %v", rows, err)
 	}
 	q.Tenant = proto.String("blue")
+	q.Scope = "fabric-a"
 	rows, err = client.TopK(ctx, q)
 	if err != nil || len(rows.GetEntries()) != 1 || rows.Entries[0].GetKey() != "b" || rows.Entries[0].Score == nil || rows.Entries[0].GetScore() != 0 {
 		t.Fatalf("tenant board: %v, %v", rows, err)
@@ -78,6 +79,7 @@ func TestWorkerTopKOverGRPC(t *testing.T) {
 		code codes.Code
 	}{
 		{"missing end", func(q *workerv1.TopKRequest) { q.End = nil }, codes.InvalidArgument},
+		{"wrong scope", func(q *workerv1.TopKRequest) { q.Scope = "fabric-b" }, codes.FailedPrecondition},
 		{"invalid end", func(q *workerv1.TopKRequest) { q.End.Seconds = math.MaxInt64 }, codes.InvalidArgument},
 		{"fractional minute", func(q *workerv1.TopKRequest) { q.End.Nanos = 5 }, codes.InvalidArgument},
 		{"past end", func(q *workerv1.TopKRequest) { q.End = timestamppb.New(end.Add(-time.Minute)) }, codes.Unavailable},

@@ -9,6 +9,7 @@ package workerv1
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	emptypb "google.golang.org/protobuf/types/known/emptypb"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
@@ -22,6 +23,192 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type HeartbeatRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Scope string                 `protobuf:"bytes,1,opt,name=scope,proto3" json:"scope,omitempty"`
+	// Stable across process restarts. Together with scope, identifies the shard.
+	ShardId string `protobuf:"bytes,2,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
+	// Unique to one running process. Reuse this ID for all its renewals.
+	InstanceId string `protobuf:"bytes,3,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
+	// Worker gRPC URL reachable by the gateway, including scheme and port.
+	Endpoint string `protobuf:"bytes,4,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
+	// False while rebuilding. The shard still counts toward scope completeness.
+	Ready         bool `protobuf:"varint,5,opt,name=ready,proto3" json:"ready,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *HeartbeatRequest) Reset() {
+	*x = HeartbeatRequest{}
+	mi := &file_api_worker_v1_worker_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *HeartbeatRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*HeartbeatRequest) ProtoMessage() {}
+
+func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_worker_v1_worker_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use HeartbeatRequest.ProtoReflect.Descriptor instead.
+func (*HeartbeatRequest) Descriptor() ([]byte, []int) {
+	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *HeartbeatRequest) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
+func (x *HeartbeatRequest) GetShardId() string {
+	if x != nil {
+		return x.ShardId
+	}
+	return ""
+}
+
+func (x *HeartbeatRequest) GetInstanceId() string {
+	if x != nil {
+		return x.InstanceId
+	}
+	return ""
+}
+
+func (x *HeartbeatRequest) GetEndpoint() string {
+	if x != nil {
+		return x.Endpoint
+	}
+	return ""
+}
+
+func (x *HeartbeatRequest) GetReady() bool {
+	if x != nil {
+		return x.Ready
+	}
+	return false
+}
+
+type HeartbeatResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Lifetime of the renewed lease. Send the next heartbeat before it expires.
+	LeaseMillis   int64 `protobuf:"varint,1,opt,name=lease_millis,json=leaseMillis,proto3" json:"lease_millis,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *HeartbeatResponse) Reset() {
+	*x = HeartbeatResponse{}
+	mi := &file_api_worker_v1_worker_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *HeartbeatResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*HeartbeatResponse) ProtoMessage() {}
+
+func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_worker_v1_worker_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use HeartbeatResponse.ProtoReflect.Descriptor instead.
+func (*HeartbeatResponse) Descriptor() ([]byte, []int) {
+	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *HeartbeatResponse) GetLeaseMillis() int64 {
+	if x != nil {
+		return x.LeaseMillis
+	}
+	return 0
+}
+
+type RetireRequest struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Scope   string                 `protobuf:"bytes,1,opt,name=scope,proto3" json:"scope,omitempty"`
+	ShardId string                 `protobuf:"bytes,2,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
+	// The retiring instance. An operator may omit this to retire an expired lease.
+	InstanceId    string `protobuf:"bytes,3,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RetireRequest) Reset() {
+	*x = RetireRequest{}
+	mi := &file_api_worker_v1_worker_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RetireRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RetireRequest) ProtoMessage() {}
+
+func (x *RetireRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_worker_v1_worker_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RetireRequest.ProtoReflect.Descriptor instead.
+func (*RetireRequest) Descriptor() ([]byte, []int) {
+	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *RetireRequest) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
+func (x *RetireRequest) GetShardId() string {
+	if x != nil {
+		return x.ShardId
+	}
+	return ""
+}
+
+func (x *RetireRequest) GetInstanceId() string {
+	if x != nil {
+		return x.InstanceId
+	}
+	return ""
+}
+
 type TopKRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Exclusive end of the requested window, pinned to a UTC minute boundary.
@@ -29,14 +216,16 @@ type TopKRequest struct {
 	WindowMinutes int64                  `protobuf:"varint,2,opt,name=window_minutes,json=windowMinutes,proto3" json:"window_minutes,omitempty"`
 	K             uint32                 `protobuf:"varint,3,opt,name=k,proto3" json:"k,omitempty"`
 	// Omit this field to query the shard's all-tenant board.
-	Tenant        *string `protobuf:"bytes,4,opt,name=tenant,proto3,oneof" json:"tenant,omitempty"`
+	Tenant *string `protobuf:"bytes,4,opt,name=tenant,proto3,oneof" json:"tenant,omitempty"`
+	// Scope selected by the gateway. Earlier gateways omit this field.
+	Scope         string `protobuf:"bytes,5,opt,name=scope,proto3" json:"scope,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TopKRequest) Reset() {
 	*x = TopKRequest{}
-	mi := &file_api_worker_v1_worker_proto_msgTypes[0]
+	mi := &file_api_worker_v1_worker_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -48,7 +237,7 @@ func (x *TopKRequest) String() string {
 func (*TopKRequest) ProtoMessage() {}
 
 func (x *TopKRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_worker_v1_worker_proto_msgTypes[0]
+	mi := &file_api_worker_v1_worker_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -61,7 +250,7 @@ func (x *TopKRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TopKRequest.ProtoReflect.Descriptor instead.
 func (*TopKRequest) Descriptor() ([]byte, []int) {
-	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{0}
+	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *TopKRequest) GetEnd() *timestamppb.Timestamp {
@@ -92,6 +281,13 @@ func (x *TopKRequest) GetTenant() string {
 	return ""
 }
 
+func (x *TopKRequest) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
 type TopKResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Publication used to rank all entries; must match the request end.
@@ -105,7 +301,7 @@ type TopKResponse struct {
 
 func (x *TopKResponse) Reset() {
 	*x = TopKResponse{}
-	mi := &file_api_worker_v1_worker_proto_msgTypes[1]
+	mi := &file_api_worker_v1_worker_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -117,7 +313,7 @@ func (x *TopKResponse) String() string {
 func (*TopKResponse) ProtoMessage() {}
 
 func (x *TopKResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_worker_v1_worker_proto_msgTypes[1]
+	mi := &file_api_worker_v1_worker_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -130,7 +326,7 @@ func (x *TopKResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TopKResponse.ProtoReflect.Descriptor instead.
 func (*TopKResponse) Descriptor() ([]byte, []int) {
-	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{1}
+	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *TopKResponse) GetAsOf() *timestamppb.Timestamp {
@@ -165,7 +361,7 @@ type RankEntry struct {
 
 func (x *RankEntry) Reset() {
 	*x = RankEntry{}
-	mi := &file_api_worker_v1_worker_proto_msgTypes[2]
+	mi := &file_api_worker_v1_worker_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -177,7 +373,7 @@ func (x *RankEntry) String() string {
 func (*RankEntry) ProtoMessage() {}
 
 func (x *RankEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_api_worker_v1_worker_proto_msgTypes[2]
+	mi := &file_api_worker_v1_worker_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -190,7 +386,7 @@ func (x *RankEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RankEntry.ProtoReflect.Descriptor instead.
 func (*RankEntry) Descriptor() ([]byte, []int) {
-	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{2}
+	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *RankEntry) GetKey() string {
@@ -211,12 +407,27 @@ var File_api_worker_v1_worker_proto protoreflect.FileDescriptor
 
 const file_api_worker_v1_worker_proto_rawDesc = "" +
 	"\n" +
-	"\x1aapi/worker/v1/worker.proto\x12\x14chronorank.worker.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x98\x01\n" +
+	"\x1aapi/worker/v1/worker.proto\x12\x14chronorank.worker.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x96\x01\n" +
+	"\x10HeartbeatRequest\x12\x14\n" +
+	"\x05scope\x18\x01 \x01(\tR\x05scope\x12\x19\n" +
+	"\bshard_id\x18\x02 \x01(\tR\ashardId\x12\x1f\n" +
+	"\vinstance_id\x18\x03 \x01(\tR\n" +
+	"instanceId\x12\x1a\n" +
+	"\bendpoint\x18\x04 \x01(\tR\bendpoint\x12\x14\n" +
+	"\x05ready\x18\x05 \x01(\bR\x05ready\"6\n" +
+	"\x11HeartbeatResponse\x12!\n" +
+	"\flease_millis\x18\x01 \x01(\x03R\vleaseMillis\"a\n" +
+	"\rRetireRequest\x12\x14\n" +
+	"\x05scope\x18\x01 \x01(\tR\x05scope\x12\x19\n" +
+	"\bshard_id\x18\x02 \x01(\tR\ashardId\x12\x1f\n" +
+	"\vinstance_id\x18\x03 \x01(\tR\n" +
+	"instanceId\"\xae\x01\n" +
 	"\vTopKRequest\x12,\n" +
 	"\x03end\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x03end\x12%\n" +
 	"\x0ewindow_minutes\x18\x02 \x01(\x03R\rwindowMinutes\x12\f\n" +
 	"\x01k\x18\x03 \x01(\rR\x01k\x12\x1b\n" +
-	"\x06tenant\x18\x04 \x01(\tH\x00R\x06tenant\x88\x01\x01B\t\n" +
+	"\x06tenant\x18\x04 \x01(\tH\x00R\x06tenant\x88\x01\x01\x12\x14\n" +
+	"\x05scope\x18\x05 \x01(\tR\x05scopeB\t\n" +
 	"\a_tenant\"\x97\x01\n" +
 	"\fTopKResponse\x12/\n" +
 	"\x05as_of\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x04asOf\x12\x1b\n" +
@@ -228,7 +439,10 @@ const file_api_worker_v1_worker_proto_rawDesc = "" +
 	"\x04_keyB\b\n" +
 	"\x06_score2^\n" +
 	"\rRankingWorker\x12M\n" +
-	"\x04TopK\x12!.chronorank.worker.v1.TopKRequest\x1a\".chronorank.worker.v1.TopKResponseBEZCgithub.com/abhijit-dev82/chronorank/services/api/worker/v1;workerv1b\x06proto3"
+	"\x04TopK\x12!.chronorank.worker.v1.TopKRequest\x1a\".chronorank.worker.v1.TopKResponse2\xb4\x01\n" +
+	"\rShardRegistry\x12\\\n" +
+	"\tHeartbeat\x12&.chronorank.worker.v1.HeartbeatRequest\x1a'.chronorank.worker.v1.HeartbeatResponse\x12E\n" +
+	"\x06Retire\x12#.chronorank.worker.v1.RetireRequest\x1a\x16.google.protobuf.EmptyBEZCgithub.com/abhijit-dev82/chronorank/services/api/worker/v1;workerv1b\x06proto3"
 
 var (
 	file_api_worker_v1_worker_proto_rawDescOnce sync.Once
@@ -242,21 +456,29 @@ func file_api_worker_v1_worker_proto_rawDescGZIP() []byte {
 	return file_api_worker_v1_worker_proto_rawDescData
 }
 
-var file_api_worker_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_api_worker_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_api_worker_v1_worker_proto_goTypes = []any{
-	(*TopKRequest)(nil),           // 0: chronorank.worker.v1.TopKRequest
-	(*TopKResponse)(nil),          // 1: chronorank.worker.v1.TopKResponse
-	(*RankEntry)(nil),             // 2: chronorank.worker.v1.RankEntry
-	(*timestamppb.Timestamp)(nil), // 3: google.protobuf.Timestamp
+	(*HeartbeatRequest)(nil),      // 0: chronorank.worker.v1.HeartbeatRequest
+	(*HeartbeatResponse)(nil),     // 1: chronorank.worker.v1.HeartbeatResponse
+	(*RetireRequest)(nil),         // 2: chronorank.worker.v1.RetireRequest
+	(*TopKRequest)(nil),           // 3: chronorank.worker.v1.TopKRequest
+	(*TopKResponse)(nil),          // 4: chronorank.worker.v1.TopKResponse
+	(*RankEntry)(nil),             // 5: chronorank.worker.v1.RankEntry
+	(*timestamppb.Timestamp)(nil), // 6: google.protobuf.Timestamp
+	(*emptypb.Empty)(nil),         // 7: google.protobuf.Empty
 }
 var file_api_worker_v1_worker_proto_depIdxs = []int32{
-	3, // 0: chronorank.worker.v1.TopKRequest.end:type_name -> google.protobuf.Timestamp
-	3, // 1: chronorank.worker.v1.TopKResponse.as_of:type_name -> google.protobuf.Timestamp
-	2, // 2: chronorank.worker.v1.TopKResponse.entries:type_name -> chronorank.worker.v1.RankEntry
-	0, // 3: chronorank.worker.v1.RankingWorker.TopK:input_type -> chronorank.worker.v1.TopKRequest
-	1, // 4: chronorank.worker.v1.RankingWorker.TopK:output_type -> chronorank.worker.v1.TopKResponse
-	4, // [4:5] is the sub-list for method output_type
-	3, // [3:4] is the sub-list for method input_type
+	6, // 0: chronorank.worker.v1.TopKRequest.end:type_name -> google.protobuf.Timestamp
+	6, // 1: chronorank.worker.v1.TopKResponse.as_of:type_name -> google.protobuf.Timestamp
+	5, // 2: chronorank.worker.v1.TopKResponse.entries:type_name -> chronorank.worker.v1.RankEntry
+	3, // 3: chronorank.worker.v1.RankingWorker.TopK:input_type -> chronorank.worker.v1.TopKRequest
+	0, // 4: chronorank.worker.v1.ShardRegistry.Heartbeat:input_type -> chronorank.worker.v1.HeartbeatRequest
+	2, // 5: chronorank.worker.v1.ShardRegistry.Retire:input_type -> chronorank.worker.v1.RetireRequest
+	4, // 6: chronorank.worker.v1.RankingWorker.TopK:output_type -> chronorank.worker.v1.TopKResponse
+	1, // 7: chronorank.worker.v1.ShardRegistry.Heartbeat:output_type -> chronorank.worker.v1.HeartbeatResponse
+	7, // 8: chronorank.worker.v1.ShardRegistry.Retire:output_type -> google.protobuf.Empty
+	6, // [6:9] is the sub-list for method output_type
+	3, // [3:6] is the sub-list for method input_type
 	3, // [3:3] is the sub-list for extension type_name
 	3, // [3:3] is the sub-list for extension extendee
 	0, // [0:3] is the sub-list for field type_name
@@ -267,17 +489,17 @@ func file_api_worker_v1_worker_proto_init() {
 	if File_api_worker_v1_worker_proto != nil {
 		return
 	}
-	file_api_worker_v1_worker_proto_msgTypes[0].OneofWrappers = []any{}
-	file_api_worker_v1_worker_proto_msgTypes[2].OneofWrappers = []any{}
+	file_api_worker_v1_worker_proto_msgTypes[3].OneofWrappers = []any{}
+	file_api_worker_v1_worker_proto_msgTypes[5].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_worker_v1_worker_proto_rawDesc), len(file_api_worker_v1_worker_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   3,
+			NumMessages:   6,
 			NumExtensions: 0,
-			NumServices:   1,
+			NumServices:   2,
 		},
 		GoTypes:           file_api_worker_v1_worker_proto_goTypes,
 		DependencyIndexes: file_api_worker_v1_worker_proto_depIdxs,

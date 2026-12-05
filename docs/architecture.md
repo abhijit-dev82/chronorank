@@ -75,9 +75,13 @@ flowchart TD
     C["Client"] -->|"HTTP GET /v1/top"| G
     G -->|"gRPC TopK"| A["Worker A<br/>Published Top-K for 10:17–10:32"]
     G -->|"gRPC TopK"| B["Worker B<br/>Published Top-K for 10:17–10:32"]
+    A -.->|"Register scope + shard ID, renew lease"| G
+    B -.->|"Register scope + shard ID, renew lease"| G
     A --> M["Check both end times and merge<br/>sorted lists with a max-heap"]
     B --> M
     M --> R["One Top-K for fabric-a"]
 ```
 
-At 10:32:40 the gateway requests the completed window **[10:17, 10:32)** from each worker mapped to the requested scope in the route file. Supplying a tenant selects that tenant's group on each worker. The default backend answers from precomputed boards. The gateway requires every worker to return the pinned minute and returns an error if one cannot serve it. Exact merging requires every contribution to a given ranked key in that scope to reach the same worker, including contributions from different tenants when querying the all-tenant board. [Query gateway](../services/cmd/rankquery) · [Worker RPC](../services/api/worker/v1)
+At 10:32:40 the gateway requests the completed window **[10:17, 10:32)** from each worker in the requested scope. Supplying a tenant selects that tenant's group on each worker. The default backend answers from precomputed boards. The gateway requires every worker to return the pinned minute and returns an error if one cannot serve it. Exact merging requires every contribution to a given ranked key in that scope to reach the same worker, including contributions from different tenants when querying the all-tenant board. [Query gateway](../services/cmd/rankquery) · [Worker RPC](../services/api/worker/v1)
+
+In registration mode, the gateway persists the set of expected shard IDs. Each worker renews a lease for its address, process instance and readiness. A query captures the members of its scope before fan-out and checks their membership and readiness again before returning the merged result. An expired lease makes the scope unavailable. Only explicit retirement shrinks its membership. Static mode reads the expected addresses from a route file at startup. [Worker registration lifecycle](../examples/flowrank/README.md#register-workers-automatically)

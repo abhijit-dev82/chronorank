@@ -6,16 +6,18 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/netip"
-	"net/url"
 	"os"
-	"strconv"
 	"strings"
+
+	"github.com/abhijit-dev82/chronorank/services/internal/rpcaddr"
 )
 
-type workerEndpoint struct {
-	address string
-	tls     bool
+type workerEndpoint = rpcaddr.Endpoint
+
+// DNS spelling and transport do not make two independent shards.
+func endpointID(e workerEndpoint) string {
+	host, port, _ := net.SplitHostPort(e.Address)
+	return net.JoinHostPort(strings.TrimSuffix(host, "."), port)
 }
 
 // A logical shard can appear only once, including across scopes or schemes.
@@ -30,44 +32,21 @@ func normalizeRoutes(routes map[string][]string) (map[string][]workerEndpoint, e
 			return nil, fmt.Errorf("scope %q requires a name and at least one worker", scope)
 		}
 		for _, worker := range workers {
-			endpoint, err := parseEndpoint(worker)
+			endpoint, err := rpcaddr.Parse(worker)
 			if err != nil {
 				return nil, fmt.Errorf("scope %q: %w", scope, err)
 			}
 			// Keep a fully qualified DNS name absolute when dialing. Ignore its
 			// final dot only when checking for duplicate ownership.
-			host, port, _ := net.SplitHostPort(endpoint.address)
-			id := net.JoinHostPort(strings.TrimSuffix(host, "."), port)
+			id := endpointID(endpoint)
 			if owner, exists := owners[id]; exists {
-				return nil, fmt.Errorf("worker %q appears more than once (scopes %q and %q)", endpoint.address, owner, scope)
+				return nil, fmt.Errorf("worker %q appears more than once (scopes %q and %q)", endpoint.Address, owner, scope)
 			}
 			owners[id] = scope
 			normalized[scope] = append(normalized[scope], endpoint)
 		}
 	}
 	return normalized, nil
-}
-
-func parseEndpoint(s string) (workerEndpoint, error) {
-	u, err := url.Parse(s)
-	if err != nil || (u.Scheme != "grpc" && u.Scheme != "grpcs") || u.User != nil ||
-		(u.EscapedPath() != "" && u.EscapedPath() != "/") || u.RawQuery != "" || u.ForceQuery || strings.Contains(s, "#") {
-		return workerEndpoint{}, fmt.Errorf("expected grpc://host:port or grpcs://host:port, got %q", s)
-	}
-	host, port, err := net.SplitHostPort(u.Host)
-	p, portErr := strconv.ParseUint(port, 10, 16)
-	if err != nil || host == "" || portErr != nil || p == 0 {
-		return workerEndpoint{}, fmt.Errorf("worker %q requires a host and numeric port in 1..65535", s)
-	}
-	if ip, err := netip.ParseAddr(host); err == nil {
-		host = ip.Unmap().String()
-	} else {
-		host = strings.ToLower(host)
-		if host == "." || strings.ContainsAny(host, ":/%[]") {
-			return workerEndpoint{}, fmt.Errorf("invalid worker host in %q", s)
-		}
-	}
-	return workerEndpoint{address: net.JoinHostPort(host, strconv.FormatUint(p, 10)), tls: u.Scheme == "grpcs"}, nil
 }
 
 func loadRoutes(filename string) (map[string][]string, error) {

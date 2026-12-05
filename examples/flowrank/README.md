@@ -82,9 +82,51 @@ Client -- HTTP GET /v1/top?scope=fabric-a --> rankquery :8090
 A request for fabric-b calls worker :9083 (fabric-b-1).
 ```
 
-A `scope` names the shards that own a leaderboard. Each top-level route key maps to a list of gRPC worker endpoints. The gateway calls only that list, using one reusable connection per endpoint. [Example routes](routes.example.json) · [Worker RPC definition](../../services/api/worker/v1)
+A `scope` names the shards that own a leaderboard. The gateway calls the members of the requested scope over gRPC and merges their Top-K. Workers can register themselves at runtime, or the gateway can load a fixed membership from a JSON file at startup. [Example routes](routes.example.json) · [Worker RPC definition](../../services/api/worker/v1)
 
 Each Kafka topic carries observations for one scope. Within a scope, send every contribution for a given flow key to the same topic, including contributions from different tenants. Keep ownership stable over the retained window, or migrate that flow's accumulated state when moving it. The example worker consumes all Kafka partitions in its topic. List one worker per independent shard. Replicas of a shard contain overlapping scores.
+
+### Register workers automatically
+
+Start one query gateway with a persistent path for membership. Supply the same `CHRONORANK_REGISTRY_TOKEN` to the gateway, its workers, and the retirement command. For a local example, run these commands from the repository root and start the processes in shells that inherit the exported variable.
+
+```sh
+export CHRONORANK_REGISTRY_TOKEN="$(openssl rand -hex 32)"
+mkdir -p "$HOME/.local/state/chronorank"
+go -C services run ./cmd/rankquery -registry-listen 127.0.0.1:9090 \
+  -registry-state "$HOME/.local/state/chronorank/members.json" -lease-ttl 15s
+```
+
+With the database, topic and archiver initialized as in **Run locally**, start a worker for that topic. Give each independent shard a stable ID and an advertised endpoint reachable from the gateway.
+
+```sh
+go -C examples/flowrank run ./cmd/flowrank -mode serve -topic normalized-flows \
+  -scope fabric-a -shard-id flows-1 -grpc-listen 127.0.0.1:9081 \
+  -advertise grpc://127.0.0.1:9081 -registry grpc://127.0.0.1:9090
+curl -fsS 'http://127.0.0.1:8090/v1/top?scope=fabric-a&window=15m&k=10'
+```
+
+Add another shard by starting its worker with the same scope, a distinct shard ID and its own Kafka topic and listeners. The gateway learns the new member on its first heartbeat. That scope returns HTTP 503 during the member's database rebuild and Kafka catch-up. Once every member is ready, queries include the new shard. Another scope can continue answering throughout.
+
+| Event | What a client sees |
+| --- | --- |
+| Worker stops or its lease expires | HTTP 503 for its scope. The gateway remembers the shard and waits for it to return. |
+| Worker restarts or changes address | Use the same scope and shard ID. The new process can claim the shard after the old lease expires. |
+| Gateway restarts | The gateway restores the expected shard IDs from disk. Each scope resumes when all its members renew with ready boards. |
+| Last shard in a scope is retired | HTTP 404 for that scope. |
+
+To permanently remove a shard, first migrate its retained scores and future input to the remaining owners, or wait for its last contribution to age out. Stop the worker, wait one lease lifetime, then run the following from the repository root. The command rejects retirement while the shard still holds a lease.
+
+```sh
+go -C services run ./cmd/rankquery retire -registry grpc://127.0.0.1:9090 \
+  -scope fabric-a -shard-id flows-1
+```
+
+The gateway writes the state file on joins and retirements. Give one running gateway exclusive use of this file on persistent storage. On first deployment or migration from static routes, bring up every intended worker before directing client traffic to that gateway. A new, empty registry can discover a shard only after its first heartbeat. A custom multi-scope worker can register separately for each scope and use the `scope` field in `TopKRequest` to select the right board. The example worker serves one scope per Kafka topic.
+
+For remote registration use `-registry-cert` and `-registry-key` on the gateway, and `-registry grpcs://registry.example.com:9090` on each worker. The registry client verifies the hostname and certificate against system trust roots. The shared token grants membership-management access across scopes. Plaintext registry credentials are supported on loopback for local development. The separate worker ranking listener uses `-grpc-cert` and `-grpc-key` for TLS.
+
+### Use a static route file
 
 For the three-worker example, start the Compose stack, export `FLOWRANK_DSN` and initialize the SQL schema as above. Create the three topics from this directory.
 
