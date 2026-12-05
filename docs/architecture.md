@@ -72,11 +72,12 @@ With `-engine rings`, the worker maintains the configured physical ring hierarch
 ```mermaid
 flowchart TD
     G["Gateway selects workers for scope fabric-a<br/>15m ending at 10:32 UTC"]
-    G --> A["Worker A<br/>Published Top-K for 10:17–10:32"]
-    G --> B["Worker B<br/>Published Top-K for 10:17–10:32"]
+    C["Client"] -->|"HTTP GET /v1/top"| G
+    G -->|"gRPC TopK"| A["Worker A<br/>Published Top-K for 10:17–10:32"]
+    G -->|"gRPC TopK"| B["Worker B<br/>Published Top-K for 10:17–10:32"]
     A --> M["Check both end times and merge<br/>sorted lists with a max-heap"]
     B --> M
     M --> R["One Top-K for fabric-a"]
 ```
 
-At 10:32:40 the gateway requests the completed window **[10:17, 10:32)** from each worker mapped to the requested scope in the route file. Supplying a tenant selects that tenant's group on each worker. The default backend answers from precomputed boards. The gateway requires every worker to return the pinned minute and returns an error if one cannot serve it. Exact merging requires every contribution to a given ranked key in that scope to reach the same worker, including contributions from different tenants when querying the all-tenant board. [Query gateway](../cmd/rankquery)
+At 10:32:40 the gateway requests the completed window **[10:17, 10:32)** from each worker mapped to the requested scope in the route file. Supplying a tenant selects that tenant's group on each worker. The default backend answers from precomputed boards. The gateway requires every worker to return the pinned minute and returns an error if one cannot serve it. Exact merging requires every contribution to a given ranked key in that scope to reach the same worker, including contributions from different tenants when querying the all-tenant board. [Query gateway](../services/cmd/rankquery) · [Worker RPC](../services/api/worker/v1)

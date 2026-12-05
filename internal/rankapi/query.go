@@ -1,4 +1,4 @@
-// Package rankapi defines the HTTP contract shared by ranking workers and the query service.
+// Package rankapi defines HTTP leaderboard fields and query validation.
 package rankapi
 
 import (

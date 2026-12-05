@@ -13,6 +13,8 @@ go test ./...
 go test -race ./...
 ```
 
+The gateway and the generated worker RPC bindings live in the separate `services` module. From the repository root, run `go -C services vet ./...` and `go -C services test -race ./...` for gateway changes.
+
 Keep the library standard-library-only. For changes to ranking or retention, include an example that exercises the affected public API. `Config.Now` can hold time fixed and `Flush` makes writes visible before assertions.
 
 For a change to a hot path, run benchmarks on the same machine before and after the change. Include the Go version, benchmark names, and results when opening the pull request.

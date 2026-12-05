@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The HTTP query gateway now uses gRPC to fetch Top-K from the shards assigned to a scope. Point the route file at the workers’ gRPC listeners when upgrading.
+
 - Renamed the query routing parameter and response field to `scope`. Existing clients using `region` keep their v1 response format.
 
 - Added configurable ring periods and worker score fields. Workers can rank JSON or binary protobuf metrics and replay the original payload from PostgreSQL.

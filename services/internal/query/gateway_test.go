@@ -5,17 +5,25 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
+	workerv1 "github.com/abhijit-dev82/chronorank/services/api/worker/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 var pinnedEnd = time.Date(2026, 4, 1, 12, 7, 0, 0, time.UTC)
@@ -31,20 +39,38 @@ type topResponse struct {
 	Entries  []row     `json:"entries"`
 }
 
-func worker(t *testing.T, serve http.HandlerFunc) string {
+type topKFunc func(context.Context, *workerv1.TopKRequest) (*workerv1.TopKResponse, error)
+
+type testWorker struct {
+	workerv1.UnimplementedRankingWorkerServer
+	top topKFunc
+}
+
+func (w *testWorker) TopK(ctx context.Context, req *workerv1.TopKRequest) (*workerv1.TopKResponse, error) {
+	return w.top(ctx, req)
+}
+
+func worker(t *testing.T, top topKFunc) string {
 	t.Helper()
-	s := httptest.NewServer(serve)
-	t.Cleanup(s.Close)
-	return s.URL
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := grpc.NewServer()
+	workerv1.RegisterRankingWorkerServer(s, &testWorker{top: top})
+	go func() { _ = s.Serve(l) }()
+	t.Cleanup(s.Stop)
+	return "grpc://" + l.Addr().String()
 }
 
 func serveGateway(t *testing.T, routes map[string][]string, deadline time.Duration) *httptest.Server {
 	t.Helper()
 	now := func() time.Time { return pinnedEnd.Add(59*time.Second + 750*time.Millisecond) }
-	gw, err := newGateway(routes, http.DefaultClient, now, deadline)
+	gw, err := newGateway(routes, now, deadline)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = gw.Close() })
 	s := httptest.NewServer(gw)
 	t.Cleanup(s.Close)
 	return s
@@ -71,9 +97,12 @@ func checkHTTP(t *testing.T, s *httptest.Server, method, path string, wantStatus
 	return body
 }
 
-func board(w http.ResponseWriter, end time.Time, entries []row) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"as_of": end, "entries": entries})
+func board(entries ...row) *workerv1.TopKResponse {
+	b := &workerv1.TopKResponse{AsOf: timestamppb.New(pinnedEnd), MetricId: "json:bytes"}
+	for _, entry := range entries {
+		b.Entries = append(b.Entries, &workerv1.RankEntry{Key: proto.String(entry.Key), Score: proto.Int64(entry.Score)})
+	}
+	return b
 }
 
 func TestScopeFanoutPinsEndFiltersTenantAndMergesTopK(t *testing.T) {
@@ -85,39 +114,30 @@ func TestScopeFanoutPinsEndFiltersTenantAndMergesTopK(t *testing.T) {
 	routes := map[string][]string{}
 	var calls [3]atomic.Int32
 	for i, rows := range local {
-		u := worker(t, func(w http.ResponseWriter, req *http.Request) {
+		u := worker(t, func(ctx context.Context, req *workerv1.TopKRequest) (*workerv1.TopKResponse, error) {
 			calls[i].Add(1)
-			q := req.URL.Query()
-			end, err := time.Parse(time.RFC3339Nano, q.Get("end"))
-			if err != nil || !end.Equal(pinnedEnd) {
-				t.Errorf("worker %d end = %q, want %s", i, q.Get("end"), pinnedEnd)
+			if !req.End.AsTime().Equal(pinnedEnd) || req.WindowMinutes != 15 || req.K != 3 {
+				t.Errorf("shard %d got %v", i, req)
 			}
-			width, err := time.ParseDuration(q.Get("window"))
-			if req.Method != http.MethodGet || req.URL.Path != "/internal/top" || err != nil || width != 15*time.Minute || q.Get("k") != "3" {
-				t.Errorf("worker %d received %s %s", i, req.Method, req.URL)
-			}
-			switch q.Get("tenant") {
+			switch req.GetTenant() {
 			case "":
-				if q.Has("tenant") {
-					t.Error("scope-wide query sent an empty tenant parameter")
+				if req.Tenant != nil {
+					t.Error("scope-wide query sent an empty tenant")
 				}
-				board(w, end, rows)
+				return board(rows...), nil
 			case "blue + red":
 				if i == 1 {
-					board(w, end, []row{{Key: "tenant-only", Score: 19}})
-				} else {
-					board(w, end, []row{})
+					return board(row{Key: "tenant-only", Score: 19}), nil
 				}
-			default:
-				board(w, end, []row{})
 			}
+			return board(), nil
 		})
 		routes["fabric-a"] = append(routes["fabric-a"], u)
 	}
 	var otherCalls atomic.Int32
-	routes["fabric-b"] = []string{worker(t, func(w http.ResponseWriter, _ *http.Request) {
+	routes["fabric-b"] = []string{worker(t, func(context.Context, *workerv1.TopKRequest) (*workerv1.TopKResponse, error) {
 		otherCalls.Add(1)
-		board(w, pinnedEnd, []row{{Key: "wrong-scope", Score: 999}})
+		return board(row{Key: "wrong-scope", Score: 999}), nil
 	})}
 	s := serveGateway(t, routes, 3*time.Second)
 	for _, tc := range []struct {
@@ -154,12 +174,9 @@ func TestScopeFanoutPinsEndFiltersTenantAndMergesTopK(t *testing.T) {
 func TestScopeAndLegacyRegionResponse(t *testing.T) {
 	const scope = "checkout/production"
 	var calls atomic.Int32
-	shard := worker(t, func(w http.ResponseWriter, r *http.Request) {
+	shard := worker(t, func(context.Context, *workerv1.TopKRequest) (*workerv1.TopKResponse, error) {
 		calls.Add(1)
-		if q := r.URL.Query(); q.Has("scope") || q.Has("region") {
-			t.Errorf("worker received gateway routing parameter: %s", r.URL.RawQuery)
-		}
-		board(w, pinnedEnd, []row{{Key: "checkout", Score: 7}})
+		return board(row{Key: "checkout", Score: 7}), nil
 	})
 	gateway := serveGateway(t, map[string][]string{scope: {shard}}, 3*time.Second)
 	for _, param := range []string{"scope", "region"} {
@@ -185,36 +202,28 @@ func TestScopeAndLegacyRegionResponse(t *testing.T) {
 }
 
 func TestWorkerMetricAgreement(t *testing.T) {
-	// Every shard must identify the same score even for groups with no keys.
-	metricWorker := func(t *testing.T, metricJSON string) string {
-		t.Helper()
-		return worker(t, func(w http.ResponseWriter, _ *http.Request) {
-			response := map[string]any{"as_of": pinnedEnd, "entries": []row{}}
-			if metricJSON != "" {
-				response["metric_id"] = json.RawMessage(metricJSON)
-			}
-			_ = json.NewEncoder(w).Encode(response)
+	metricWorker := func(t *testing.T, id string) string {
+		return worker(t, func(context.Context, *workerv1.TopKRequest) (*workerv1.TopKResponse, error) {
+			b := board()
+			b.MetricId = id
+			return b, nil
 		})
 	}
 	for _, tc := range []struct {
-		name, first, second, wantMetric string
-		status                          int
+		first, second string
+		status        int
 	}{
-		{"legacy plus bytes", "", `"json:bytes"`, "json:bytes", 200},
-		{"protobuf", `"protobuf:sample.Flow:packets"`, `"protobuf:sample.Flow:packets"`, "protobuf:sample.Flow:packets", 200},
-		{"legacy plus packets", "", `"json:packets"`, "", 502},
-		{"different fields", `"json:packets"`, `"json:bytes"`, "", 502},
-		{"explicit null", "", "null", "", 502},
-		{"explicit empty", "", `""`, "", 502},
+		{"json:packets", "json:packets", 200}, {"json:bytes", "json:packets", 502},
+		{"", "", 502}, {"json:bytes", "", 502},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.first+"_"+tc.second, func(t *testing.T) {
 			workers := []string{metricWorker(t, tc.first), metricWorker(t, tc.second)}
 			s := serveGateway(t, map[string][]string{"fabric-a": workers}, 3*time.Second)
 			body := checkHTTP(t, s, http.MethodGet, "/v1/top?scope=fabric-a&window=5m", tc.status)
-			if tc.status == http.StatusOK {
+			if tc.status == 200 {
 				var got topResponse
-				if err := json.Unmarshal(body, &got); err != nil || got.MetricID != tc.wantMetric {
-					t.Errorf("response = %s, want metric_id %q", body, tc.wantMetric)
+				if err := json.Unmarshal(body, &got); err != nil || got.MetricID != tc.first {
+					t.Errorf("metric_id in %s, want %s", body, tc.first)
 				}
 			}
 		})
@@ -223,29 +232,34 @@ func TestWorkerMetricAgreement(t *testing.T) {
 
 func TestIncompleteOrInvalidFanoutFails(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		fail http.HandlerFunc
-		want int
+		name  string
+		reply *workerv1.TopKResponse
+		err   error
+		want  int
 	}{
-		{"old generation", func(w http.ResponseWriter, _ *http.Request) { board(w, pinnedEnd.Add(-time.Minute), []row{}) }, 502},
-		{"rebuilding", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "rebuilding", 503) }, 503},
-		{"unsupported window", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "unsupported", 422) }, 422},
-		{"downstream failure", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "failure", 500) }, 502},
-		{"malformed body", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "{") }, 502},
-		{"missing entries", func(w http.ResponseWriter, _ *http.Request) {
-			_ = json.NewEncoder(w).Encode(map[string]any{"as_of": pinnedEnd})
-		}, 502},
-		{"null entries", func(w http.ResponseWriter, _ *http.Request) { board(w, pinnedEnd, nil) }, 502},
-		{"duplicate flow across workers", func(w http.ResponseWriter, _ *http.Request) { board(w, pinnedEnd, []row{{Key: "a", Score: 5}}) }, 502},
-		{"unsorted worker", func(w http.ResponseWriter, _ *http.Request) {
-			board(w, pinnedEnd, []row{{Key: "x", Score: 2}, {Key: "y", Score: 3}})
-		}, 502},
+		{"old generation", &workerv1.TopKResponse{AsOf: timestamppb.New(pinnedEnd.Add(-time.Minute)), MetricId: "json:bytes"}, nil, 502},
+		{"missing end", &workerv1.TopKResponse{MetricId: "json:bytes"}, nil, 502},
+		{"rebuilding", nil, status.Error(codes.Unavailable, "rebuilding"), 503},
+		{"unsupported window", nil, status.Error(codes.InvalidArgument, "unsupported window"), 422},
+		{"downstream failure", nil, status.Error(codes.Internal, "unexpected failure"), 502},
+		{"worker timeout", nil, status.Error(codes.DeadlineExceeded, "worker deadline"), 504},
+		{"missing score", &workerv1.TopKResponse{AsOf: timestamppb.New(pinnedEnd), MetricId: "json:bytes", Entries: []*workerv1.RankEntry{{Key: proto.String("b")}}}, nil, 502},
+		{"duplicate flow across workers", board(row{Key: "a", Score: 5}), nil, 502},
+		{"unsorted worker", board(row{Key: "x", Score: 2}, row{Key: "y", Score: 3}), nil, 502},
+		{"too many entries", board(row{Key: "x", Score: 2}, row{Key: "y", Score: 1}, row{Key: "z", Score: 0}), nil, 502},
+		{"oversize response", board(row{Key: strings.Repeat("x", maxWorkerBytes), Score: 5}), nil, 502},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ok := worker(t, func(w http.ResponseWriter, _ *http.Request) { board(w, pinnedEnd, []row{{Key: "a", Score: 4}}) })
-			bad := worker(t, tc.fail)
+			ok := worker(t, func(context.Context, *workerv1.TopKRequest) (*workerv1.TopKResponse, error) {
+				return board(row{Key: "a", Score: 4}), nil
+			})
+			bad := worker(t, func(context.Context, *workerv1.TopKRequest) (*workerv1.TopKResponse, error) { return tc.reply, tc.err })
 			s := serveGateway(t, map[string][]string{"fabric-a": {ok, bad}}, 3*time.Second)
-			checkHTTP(t, s, http.MethodGet, "/v1/top?scope=fabric-a&window=5m", tc.want)
+			body := checkHTTP(t, s, http.MethodGet, "/v1/top?scope=fabric-a&window=5m&k=2", tc.want)
+			var problem map[string]any
+			if err := json.Unmarshal(body, &problem); err != nil || problem["error"] == nil || problem["entries"] != nil {
+				t.Errorf("unexpected partial result %s", body)
+			}
 		})
 	}
 }
@@ -255,15 +269,16 @@ func TestWorkersFanOutConcurrently(t *testing.T) {
 	release := make(chan struct{})
 	var urls []string
 	for range 3 {
-		urls = append(urls, worker(t, func(w http.ResponseWriter, req *http.Request) {
-			if k := req.URL.Query().Get("k"); k != "10" {
-				t.Errorf("default k = %q, want 10", k)
+		urls = append(urls, worker(t, func(ctx context.Context, req *workerv1.TopKRequest) (*workerv1.TopKResponse, error) {
+			if req.K != 10 {
+				t.Errorf("default k = %d, want 10", req.K)
 			}
 			started <- struct{}{}
 			select {
 			case <-release:
-				board(w, pinnedEnd, []row{})
-			case <-req.Context().Done():
+				return board(), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
 			}
 		}))
 	}
@@ -296,9 +311,9 @@ func TestWorkersFanOutConcurrently(t *testing.T) {
 
 func TestBadRequestsNeverReachWorkers(t *testing.T) {
 	var calls atomic.Int32
-	u := worker(t, func(w http.ResponseWriter, _ *http.Request) {
+	u := worker(t, func(context.Context, *workerv1.TopKRequest) (*workerv1.TopKResponse, error) {
 		calls.Add(1)
-		board(w, pinnedEnd, []row{})
+		return board(), nil
 	})
 	s := serveGateway(t, map[string][]string{"fabric-a": {u}}, 3*time.Second)
 	for _, tc := range []struct {
@@ -332,12 +347,13 @@ func TestBadRequestsNeverReachWorkers(t *testing.T) {
 
 func TestDeadlineCancelsBlockedWorker(t *testing.T) {
 	cancelled := make(chan struct{})
-	u := worker(t, func(w http.ResponseWriter, req *http.Request) {
+	u := worker(t, func(ctx context.Context, _ *workerv1.TopKRequest) (*workerv1.TopKResponse, error) {
 		select {
-		case <-req.Context().Done():
+		case <-ctx.Done():
 			close(cancelled)
+			return nil, ctx.Err()
 		case <-time.After(3 * time.Second):
-			http.Error(w, "worker missed request cancellation", 500)
+			return nil, status.Error(codes.Internal, "worker missed request cancellation")
 		}
 	})
 	s := serveGateway(t, map[string][]string{"fabric-a": {u}}, 150*time.Millisecond)
@@ -345,19 +361,20 @@ func TestDeadlineCancelsBlockedWorker(t *testing.T) {
 	select {
 	case <-cancelled:
 	case <-time.After(3 * time.Second):
-		t.Fatal("deadline did not cancel worker HTTP request")
+		t.Fatal("deadline did not cancel worker RPC")
 	}
 }
 
 func TestClientCancellationReachesWorker(t *testing.T) {
 	started, cancelled := make(chan struct{}), make(chan struct{})
-	u := worker(t, func(w http.ResponseWriter, req *http.Request) {
+	u := worker(t, func(ctx context.Context, _ *workerv1.TopKRequest) (*workerv1.TopKResponse, error) {
 		close(started)
 		select {
-		case <-req.Context().Done():
+		case <-ctx.Done():
 			close(cancelled)
+			return nil, ctx.Err()
 		case <-time.After(3 * time.Second):
-			http.Error(w, "worker missed request cancellation", 500)
+			return nil, status.Error(codes.Internal, "worker missed request cancellation")
 		}
 	})
 	s := serveGateway(t, map[string][]string{"fabric-a": {u}}, 10*time.Second)
@@ -387,17 +404,19 @@ func TestClientCancellationReachesWorker(t *testing.T) {
 	select {
 	case <-cancelled:
 	case <-time.After(3 * time.Second):
-		t.Fatal("client cancellation did not cancel worker HTTP request")
+		t.Fatal("client cancellation did not cancel worker RPC")
 	}
 }
 
 func TestInvalidRoutes(t *testing.T) {
 	for _, routes := range []map[string][]string{
 		{}, {"fabric-a": {}}, {"fabric-a": {"://bad-url"}},
-		{"fabric-a": {"http://one", "http://one/"}},
-		{"fabric-a": {"http://one"}, "fabric-b": {"http://one"}},
+		{"fabric-a": {"grpc://One.:9000", "grpc://one:09000/"}},
+		{"fabric-a": {"grpc://one:9001"}, "fabric-b": {"grpcs://one:9001"}},
+		{"fabric-a": {"http://127.0.0.1:8080"}}, {"fabric-a": {"grpcs://one"}}, {"fabric-a": {"grpc://one:90/path"}},
+		{"fabric-a": {"grpc://one:0"}}, {"fabric-a": {"grpc://u@one:1"}}, {"fabric-a": {"grpc://one:1?k=1"}},
 	} {
-		if _, err := newGateway(routes, http.DefaultClient, time.Now, time.Second); err == nil {
+		if _, err := newGateway(routes, time.Now, time.Second); err == nil {
 			t.Errorf("accepted invalid routes %v", routes)
 		}
 	}
@@ -409,20 +428,23 @@ func TestLoadRoutes(t *testing.T) {
 		data string
 		ok   bool
 	}{
-		{`{"fabric-a":["http://worker1","https://worker2"],"fabric-b":["http://worker3"]}`, true},
-		{`{"fabric-a":["http://worker1"],"fabric-a":["http://worker2"]}`, false},
+		{`{"fabric-a":["grpc://worker1:9091","grpcs://worker2:443"],"fabric-b":["grpc://worker3:9000"]}`, true},
+		{`{"fabric-a":["grpc://worker1:9091"],"fabric-a":["http://worker2"]}`, false},
 		{`{"fabric-a":null}`, false},
-		{`{"fabric-a":["http://worker1"]} {}`, false},
+		{`{"fabric-a":["grpc://worker1:9091"]} {}`, false},
 	} {
 		if err := os.WriteFile(file, []byte(tc.data), 0600); err != nil {
 			t.Fatal(err)
 		}
-		routes, err := loadRoutes(file)
+		gw, err := New(file, time.Second)
+		if err == nil {
+			t.Cleanup(func() { _ = gw.Close() })
+		}
 		if (err == nil) != tc.ok {
 			t.Fatalf("loadRoutes(%s) error=%v", tc.data, err)
 		}
-		if tc.ok && (len(routes["fabric-a"]) != 2 || len(routes["fabric-b"]) != 1) {
-			t.Fatalf("unexpected routes %v", routes)
+		if tc.ok && (len(gw.routes["fabric-a"]) != 2 || len(gw.routes["fabric-b"]) != 1) {
+			t.Fatalf("unexpected routes %v", gw.routes)
 		}
 	}
 }

@@ -26,7 +26,10 @@ func run(ctx context.Context) error {
 	mode := flag.String("mode", "serve", "init, archive, or serve")
 	broker := flag.String("broker", "127.0.0.1:9092", "Kafka bootstrap address")
 	topic := flag.String("topic", "normalized-flows", "fixed Kafka input topic")
-	listen := flag.String("listen", "127.0.0.1:8080", "HTTP listen address")
+	listen := flag.String("listen", "127.0.0.1:8080", "worker HTTP listen address")
+	grpcListen := flag.String("grpc-listen", "127.0.0.1:9091", "gRPC listen address for the query gateway")
+	grpcCert := flag.String("grpc-cert", "", "PEM certificate chain for gRPC TLS")
+	grpcKey := flag.String("grpc-key", "", "PEM private key for gRPC TLS")
 	retention := flag.Duration("retention", 4*time.Hour, "ranking history (whole minutes)")
 	engine := flag.String("engine", "minute", "ranking backend: minute or rings")
 	var periods []time.Duration
@@ -74,25 +77,16 @@ func run(ctx context.Context) error {
 			return err
 		}
 		defer closeRanker()
-		ctx, cancel := context.WithCancel(ctx)
-		defer cancel()
 		var ready atomic.Bool
-		server := &http.Server{Addr: *listen, Handler: workerHandler(r, &ready, p.id), ReadHeaderTimeout: 5 * time.Second}
-		errs := make(chan error, 2)
-		go func() { errs <- server.ListenAndServe() }()
-		go func() {
-			errs <- recoverAndFollow(ctx, a, f, r, *retention, p, time.Now, nil, func() { ready.Store(true) })
-		}()
-		err = <-errs
-		ready.Store(false)
-		cancel()
-		shutdown, stop := context.WithTimeout(context.Background(), 5*time.Second)
-		defer stop()
-		if server.Shutdown(shutdown) != nil {
-			_ = server.Close()
+		rpcServer, err := newRPCServer(r, &ready, p.id, *grpcCert, *grpcKey)
+		if err != nil {
+			return err
 		}
-		<-errs
-		return err
+		server := &http.Server{Addr: *listen, Handler: workerHandler(r, &ready, p.id), ReadHeaderTimeout: 5 * time.Second}
+		return serveWorker(ctx, server, rpcServer, *grpcListen, func(ctx context.Context) error {
+			defer ready.Store(false)
+			return recoverAndFollow(ctx, a, f, r, *retention, p, time.Now, nil, func() { ready.Store(true) })
+		})
 	default:
 		return fmt.Errorf("unknown mode %q", *mode)
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"sync/atomic"
@@ -75,22 +76,20 @@ func workerHandler(rank workerRanker, ready *atomic.Bool, metricID string) http.
 			http.Error(w, "provide one nonempty tenant or omit it to include all tenants", http.StatusBadRequest)
 			return
 		}
-		// Pin one immutable generation for both the boundary and the ranking.
-		view := rank.View()
-		top, err := view.Top(q.Get("tenant"), width)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		top, err := pinnedTop(rank, q.Get("tenant"), width, end)
+		if errors.Is(err, errMinuteUnavailable) {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}
-		if !view.AsOf().Equal(end) {
-			http.Error(w, "requested minute unavailable", http.StatusServiceUnavailable)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		entries := make([]chronorank.RankEntry[int64], min(k, top.Len()))
 		for i := range entries {
 			entries[i] = top.At(i)
 		}
-		writeBoard(w, rankapi.Board{MetricID: metricID, AsOf: view.AsOf(), Entries: entries})
+		writeBoard(w, rankapi.Board{MetricID: metricID, AsOf: end, Entries: entries})
 	})
 	return mux
 }

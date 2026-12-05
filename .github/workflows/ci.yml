@@ -24,10 +24,15 @@ jobs:
           cache-dependency-path: |
             go.mod
             adapters/protobuf/go.sum
+            services/go.sum
       - run: make check
       - name: Check protobuf score selectors
         working-directory: adapters/protobuf
         run: go vet ./... && go test -race ./...
+      - name: Verify the HTTP gateway and gRPC transport
+        if: matrix.go == 'stable'
+        working-directory: services
+        run: go vet ./... && go test -race -count=1 ./...
 
   recovery:
     name: PostgreSQL and Kafka recovery

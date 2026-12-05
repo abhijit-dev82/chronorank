@@ -4,7 +4,7 @@ This executable archives normalized flow samples in PostgreSQL and serves per-te
 
 ## Run locally
 
-Run the following in this directory with Go 1.22 or newer and Docker Compose.
+Run the following in this directory with Go 1.26 or newer and Docker Compose.
 
 ```sh
 docker compose up -d --wait
@@ -15,7 +15,7 @@ go run ./cmd/flowrank -mode init
 go run ./cmd/flowrank -mode archive
 ```
 
-Leave the archiver running. In a second terminal set the same `FLOWRANK_DSN` and start the HTTP service.
+Leave the archiver running. In a second terminal set the same `FLOWRANK_DSN` and start the worker.
 
 ```sh
 go run ./cmd/flowrank -mode serve -retention 4h
@@ -75,13 +75,14 @@ Write the serialized `telemetry.Metric` directly as the Kafka value. Supply thre
 ## Route queries by scope
 
 ```text
-Kafka topic       Ranking worker                        Client
-fabric-a-1  --->  worker :8081  <---\                     |
-fabric-a-2  --->  worker :8082  <---- rankquery :8090 <---+
-fabric-b-1  --->  worker :8083  <---/
+Client -- HTTP GET /v1/top?scope=fabric-a --> rankquery :8090
+                                               |-- gRPC TopK --> worker :9081 (fabric-a-1)
+                                               +-- gRPC TopK --> worker :9082 (fabric-a-2)
+
+A request for fabric-b calls worker :9083 (fabric-b-1).
 ```
 
-A `scope` names the set of workers that owns a leaderboard. In this example, a request for `fabric-a` goes to workers 8081 and 8082. A request for `fabric-b` goes to worker 8083. The gateway reads these names from the top-level keys in the route file. [Example routes](routes.example.json)
+A `scope` names the shards that own a leaderboard. Each top-level route key maps to a list of gRPC worker endpoints. The gateway calls only that list, using one reusable connection per endpoint. [Example routes](routes.example.json) · [Worker RPC definition](../../services/api/worker/v1)
 
 Each Kafka topic carries observations for one scope. Within a scope, send every contribution for a given flow key to the same topic, including contributions from different tenants. Keep ownership stable over the retained window, or migrate that flow's accumulated state when moving it. The example worker consumes all Kafka partitions in its topic. List one worker per independent shard. Replicas of a shard contain overlapping scores.
 
@@ -94,19 +95,21 @@ for topic in fabric-a-1 fabric-a-2 fabric-b-1; do
 done
 ```
 
-For each row below, run `go run ./cmd/flowrank -mode archive -topic TOPIC` in its own terminal. After the archiver initializes its partition cursor, run `go run ./cmd/flowrank -mode serve -topic TOPIC -listen ADDRESS` in another terminal with the same database settings.
+For each row below, run `go run ./cmd/flowrank -mode archive -topic TOPIC` in its own terminal. Once the archiver initializes its partition cursor, run `go run ./cmd/flowrank -mode serve -topic TOPIC -listen HTTP_ADDRESS -grpc-listen GRPC_ADDRESS` with the same database settings.
 
-| Scope | TOPIC | ADDRESS |
-| --- | --- | --- |
-| fabric-a | fabric-a-1 | 127.0.0.1:8081 |
-| fabric-a | fabric-a-2 | 127.0.0.1:8082 |
-| fabric-b | fabric-b-1 | 127.0.0.1:8083 |
+| Scope | TOPIC | HTTP_ADDRESS | GRPC_ADDRESS |
+| --- | --- | --- | --- |
+| fabric-a | fabric-a-1 | 127.0.0.1:8081 | 127.0.0.1:9081 |
+| fabric-a | fabric-a-2 | 127.0.0.1:8082 | 127.0.0.1:9082 |
+| fabric-b | fabric-b-1 | 127.0.0.1:8083 | 127.0.0.1:9083 |
 
-Start the query service from the **repository root**. It reads its route file at startup and uses HTTP to reach workers.
+Start the HTTP gateway from the **repository root**. To migrate an existing deployment, start the workers with their gRPC listeners first, change each route value to the new listener, then restart the gateway with that file. Scope names and client URLs stay the same.
 
 ```sh
-go run ./cmd/rankquery -routes examples/flowrank/routes.example.json
+go -C services run ./cmd/rankquery -routes ../examples/flowrank/routes.example.json
 ```
+
+Use `grpc://host:port` for plaintext connections. For TLS, start the worker with `-grpc-cert` and `-grpc-key`, and configure `grpcs://hostname:port` in the route file. The gateway verifies the worker certificate against the system trust roots and the configured hostname. With default flags a single worker listens for gRPC on `127.0.0.1:9091`.
 
 ```sh
 # Top 10 across all tenants in fabric-a over the last 15 completed minutes
@@ -128,7 +131,7 @@ The query service pins the exclusive end to the UTC minute at request arrival. A
 | 502 | Invalid worker response, including conflicting boundaries or duplicate keys visible in the returned boards. |
 | 503 / 504 | A worker is unavailable or still publishing, or the query deadline expired. The default deadline is two seconds and can be set with `-timeout`. |
 
-The capacity figures in the [minute benchmark](../../docs/benchmarks.md) cover tenant boards in the library. Each worker’s all-tenant board adds state proportional to its distinct flows. The HTTP request also includes worker round trips and a heap merge.
+The capacity figures in the [minute benchmark](../../docs/benchmarks.md) cover tenant boards in the library. Each worker’s all-tenant board adds state proportional to its distinct flows. An end-to-end HTTP query also includes gRPC worker round trips and a heap merge.
 
 ## Recovery contract
 

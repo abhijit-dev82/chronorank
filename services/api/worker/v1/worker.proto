@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+package chronorank.worker.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/abhijit-dev82/chronorank/services/api/worker/v1;workerv1";
+
+// Each server represents one independent ranking shard. Scope resolution is
+// performed by the caller before it selects the shards to query.
+service RankingWorker {
+  rpc TopK(TopKRequest) returns (TopKResponse);
+}
+
+message TopKRequest {
+  // Exclusive end of the requested window, pinned to a UTC minute boundary.
+  google.protobuf.Timestamp end = 1;
+  int64 window_minutes = 2;
+  uint32 k = 3;
+  // Omit this field to query the shard's all-tenant board.
+  optional string tenant = 4;
+}
+
+message TopKResponse {
+  // Publication used to rank all entries; must match the request end.
+  google.protobuf.Timestamp as_of = 1;
+  string metric_id = 2;
+  // Sorted by descending score and ascending key for ties.
+  repeated RankEntry entries = 3;
+}
+
+message RankEntry {
+  // Presence lets the gateway distinguish an omitted value from "" or zero.
+  optional string key = 1;
+  optional int64 score = 2;
+}
