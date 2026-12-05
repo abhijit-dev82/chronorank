@@ -11,7 +11,7 @@ A shared leaderboard for fixed UTC periods fits one sorted set per active interv
 - Redis and Valkey can return the first K members in O(log M + K) for M members. Redis ascending range breaks score ties by ascending member bytes. Reversing the range also reverses ties. Negating scores and reading ascending matches ChronoRank's score-descending, member-ascending order. [Redis ZRANGE](https://redis.io/docs/latest/commands/zrange/) · [Valkey ZRANGE](https://valkey.io/commands/zrange/)
 - An application can update each relevant period with ZINCRBY for SUM or ZADD GT for MAX with conventional positive scores. With the negated-score encoding, use negated increments and ZADD LT for MAX. Each update is logarithmic in members. Redis scores use binary64, which can represent every integer through ±2⁵³. Higher int64 totals can lose distinctions between rankings. [ZINCRBY](https://redis.io/docs/latest/commands/zincrby/) · [ZADD](https://redis.io/docs/latest/commands/zadd/)
 - Absolute expiry can remove each whole bucket after its retention deadline. ZUNION supports combining whole sets with SUM or MAX. Redis documents O(N + M log M), where N is total input cardinality and M is the merged cardinality. A transaction can group updates to multiple periods on one server. [EXPIREAT](https://redis.io/docs/latest/commands/expireat/) · [ZUNION](https://redis.io/docs/latest/commands/zunion/) · [Transactions](https://redis.io/docs/latest/develop/using-commands/transactions/)
-- Redis supports RDB snapshots and append-only logging. Recovery point and latency depend on configuration, including AOF fsync policy. The comparison harness disables persistence, which has no bearing on crash recovery evidence. [Redis persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/) · [Harness](testdata/redis_bench_test.go)
+- Redis supports RDB snapshots and append-only logging. Recovery point and latency depend on configuration, including AOF fsync policy. The comparison harness disables persistence, which has no bearing on crash recovery evidence. [Redis persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/) · [Harness](../../benchmarks/redis/redis_bench_test.go)
 
 ### Inferences
 
@@ -30,14 +30,14 @@ The optional harness tests the cost to synchronously obtain and inspect the same
 
 ### Cited Findings
 
-- The fixture uses 10,000 entity IDs and four 15-minute buckets, one contribution per entity per bucket at score 1 + i mod 31. ChronoRank's aligned path checks all 100 entries. Redis is preloaded with the matching hourly totals, then fetched through one persistent Unix socket, one outstanding request, with all 100 RESP2 pairs decoded and checked against a full-sort oracle. More than 100 entities tie for the best score, so cross-engine tie behavior affects the result. [Comparison harness](testdata/redis_bench_test.go) · [Library benchmark fixture](../../bench_test.go)
+- The fixture uses 10,000 entity IDs and four 15-minute buckets, one contribution per entity per bucket at score 1 + i mod 31. ChronoRank's aligned path checks all 100 entries. Redis is preloaded with the matching hourly totals, then fetched through one persistent Unix socket, one outstanding request, with all 100 RESP2 pairs decoded and checked against a full-sort oracle. More than 100 entities tie for the best score, so cross-engine tie behavior affects the result. [Comparison harness](../../benchmarks/redis/redis_bench_test.go) · [Library benchmark fixture](../../bench_test.go)
 
-- On an Apple M4 Pro, darwin/arm64, Go 1.24.4 and Redis 8.8.0, three 500 ms trials produced ChronoRank means of 142.3, 143.2 and 145.5 ns/op (median 143.2 ns/op). Redis means were 21.346, 21.068 and 21.241 µs/op (median 21.241 µs/op). All 100 pairs matched the independent ordering on every iteration. These are means within trials, not individual latency percentiles. [Comparison harness](testdata/redis_bench_test.go)
+- On an Apple M4 Pro, darwin/arm64, Go 1.24.4 and Redis 8.8.0, three 500 ms trials produced ChronoRank means of 142.3, 143.2 and 145.5 ns/op (median 143.2 ns/op). Redis means were 21.346, 21.068 and 21.241 µs/op (median 21.241 µs/op). All 100 pairs matched the independent ordering on every iteration. These are means within trials, not individual latency percentiles. [Comparison harness](../../benchmarks/redis/redis_bench_test.go)
 
 Reproduce on a Unix host with Go and `redis-server` on PATH, from the repository root. The harness creates an owner-only temporary directory and socket, disables TCP, and tears down its subprocess.
 
 ```sh
-go test -run '^$' -bench '^BenchmarkAligned$' -benchmem -benchtime=500ms -count=3 'research_notes/Choosing a ranking engine/testdata/redis_bench_test.go'
+go test -run '^$' -bench '^BenchmarkAligned$' -benchmem -benchtime=500ms -count=3 ./benchmarks/redis/redis_bench_test.go
 ```
 
 ### Inferences

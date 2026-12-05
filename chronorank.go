@@ -1,33 +1,37 @@
 // Package chronorank ranks string keys by their event-time scores over a
 // configurable in-memory horizon. An Engine accepts concurrent writes and publishes
 // immutable generations for independent, lockless readers.
+// A MinuteRanker aggregates events into minute buckets and publishes all
+// configured trailing windows and groups at one UTC minute boundary.
 package chronorank
 
 import (
-	"errors"
 	"time"
+
+	"github.com/abhijit-dev82/chronorank/internal/ring"
+	"github.com/abhijit-dev82/chronorank/internal/score"
 )
 
 // Horizon is the default and maximum retention of the arbitrary-endpoint Engine.
-const Horizon = 24 * time.Hour
+const Horizon = ring.Horizon
 
 // Mode selects the aggregation applied independently to each key.
 type Mode uint8
 
 const (
 	// Sum adds all contributions, including negative values.
-	Sum Mode = iota
+	Sum Mode = Mode(score.Sum)
 	// Max keeps the largest observed value, including for all-negative inputs.
-	Max
+	Max Mode = Mode(score.Max)
 )
 
 var (
-	ErrClosed     = errors.New("chronorank: engine closed")
-	ErrExpired    = errors.New("chronorank: outside retained history")
-	ErrFuture     = errors.New("chronorank: timestamp ahead of watermark")
-	ErrPeriod     = errors.New("chronorank: unsupported period")
-	ErrScore      = errors.New("chronorank: score must be finite")
-	ErrBucketFull = errors.New("chronorank: base bucket event limit reached")
+	ErrClosed     = score.ErrClosed
+	ErrExpired    = score.ErrExpired
+	ErrFuture     = score.ErrFuture
+	ErrPeriod     = score.ErrPeriod
+	ErrScore      = score.ErrScore
+	ErrBucketFull = score.ErrBucketFull
 )
 
 // Config configures one engine. Its zero value selects Sum, K=100, a
@@ -67,12 +71,4 @@ type LocklessReader[T Score] interface {
 	AsOf() time.Time
 	Aligned(at time.Time, period time.Duration) (Snapshot[T], error)
 	Rolling(end time.Time, width time.Duration) (Snapshot[T], error)
-}
-
-func combine[T Score](scores map[string]T, key string, value T, mode Mode) {
-	if mode == Sum {
-		scores[key] += value
-	} else if current, exists := scores[key]; !exists || value > current {
-		scores[key] = value
-	}
 }

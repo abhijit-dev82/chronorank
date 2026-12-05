@@ -6,6 +6,21 @@ ChronoRank is a zero-dependency Go library for ranking opaque keys by SUM or MAX
 go get github.com/abhijit-dev82/chronorank
 ```
 
+## Repository layout
+
+The public import is `github.com/abhijit-dev82/chronorank`. The package lives at the module root, with private implementations under `internal/` and the installable query command under `cmd/`. [Go module layout guide](https://go.dev/doc/modules/layout)
+
+| Location | Responsibility |
+| --- | --- |
+| Module root | Public `chronorank` types, constructors and methods, with API tests and microbenchmarks beside them |
+| [internal/ring](internal/ring) | Hierarchical rings, timestamped events and atomic publication for arbitrary endpoints |
+| [internal/minute](internal/minute) | Sparse minute buckets and grouped trailing-window leaderboards |
+| [internal/topk](internal/topk) and [internal/score](internal/score) | Heap selection, sorted shard merging and shared aggregation rules |
+| [cmd/rankquery](cmd/rankquery) | Executable entry point for the [regional query service](internal/query), using the [worker HTTP contract](internal/rankapi) |
+| [examples/flowrank](examples/flowrank) | Runnable Kafka/PostgreSQL worker in its own Go module |
+| [benchmarks](benchmarks) | Standalone capacity and comparison programs |
+| [docs](docs) | [Architecture diagrams](docs/architecture.md), [engine evaluation](docs/evaluation.md) and [benchmark results](docs/benchmarks.md) |
+
 ## Grouped 5-minute and 15-minute boards
 
 The zero-value `MinuteConfig` retains four hours and publishes 5m, 15m, 1h and 4h Top-100 boards. Retention and windows are configurable in whole minutes. A single ranker serves independent groups. Call `Publish` at your chosen UTC minute boundary; every board in the returned view covers `[end-width, end)`. The event-time head advances on writes and publication. A repeat publication at the same boundary picks up late contributions still inside retention.
@@ -34,26 +49,9 @@ Integer SUM updates running totals as minutes enter and leave each window. MAX a
 
 ## Arbitrary-endpoint engine
 
-```text
-Write / WriteBatch
-        |
-        v
-  single writer        UTC period     primary slots    overflow
-  maps[key]score          15m               96             1   + event log
-  per dirty slot           1h               24             1
-                           6h                4             1
-                          24h                1             1
-        |
-        | flush: clone dirty maps, share immutable base log prefixes
-        v
-  ordered publisher ---- bounded heap ----> immutable generation
-                                                   |
-                                      atomic pointer swap
-                                                   |
-                                        View / Aligned / Rolling
-```
+![A four-hour retention horizon with 15-minute, hourly, and four-hour ring levels and their overflow slots](docs/ring-layout.svg)
 
-The diagram shows the default 24-hour configuration. `Config.Retention` accepts multiples of 15 minutes up to 24 hours. A four-hour engine maintains 15-minute, hourly and four-hour buckets. The writer updates every configured level per event. A slot stores its UTC bucket start and uses `floor(epochSeconds / bucketSeconds) mod primarySlots` for lookup. A 24-hour horizon ending at 10:07 can intersect both yesterday's and today's 10:00 bucket. The overflow slot preserves the older bucket through this overlap. The base ring stores contributions in 256-record pages. A snapshot shares the pages and captures its visible record count. Expiration clears the writer's map for reuse and releases its reference to the pages. Readers holding an older view can finish against that generation.
+A write updates the score for its key in one UTC-aligned slot at every configured resolution. The 15-minute slot also records the event timestamp. On flush, the writer detaches changed score maps. The publisher computes Top-K for each changed slot using a bounded heap and atomically exposes the complete generation. Aligned reads return a cached leaderboard. A rolling query with partial edges uses the base slots' raw events to include exactly the contributions inside the requested interval. [Worked rankings, rollover and memory ownership](docs/architecture.md)
 
 Go's internal `timeseries` package uses multiple resolutions and documents approximate range totals at partial bucket boundaries. The Go `topk/sliding` package uses a HeavyKeeper sketch for approximate frequency ranking. Chronorank retains per-key totals and timestamped contributions to support exact event inclusion for signed scores and late arrivals. [Go time series](https://pkg.go.dev/golang.org/x/net/internal/timeseries) · [Sliding HeavyKeeper](https://pkg.go.dev/github.com/keilerkonzept/topk/sliding)
 
@@ -110,7 +108,7 @@ func main() {
 
 ## Implementation and query costs
 
-`engine.go` coordinates ingestion and publication. `ring.go` owns the slots, `reader.go` implements the window queries, `rank.go` selects Top-K, and `merge.go` combines shard results.
+The ring package owns ingestion, slot reuse and publication. Its reader plans aligned and rolling queries. Both engines use the same bounded Top-K selector. [Ring engine](internal/ring) · [Query implementation](internal/ring/reader.go) · [Ranking heap](internal/topk)
 
 | Operation | Semantics and cost |
 | --- | --- |
@@ -128,7 +126,7 @@ go test -bench=. -benchmem -run='^$' ./...
 
 Tests exercise wrap-around, idle expiration, late writes, snapshot lifetime, and concurrent reads, writes, and shutdown. A reference event log checks rolling results. Read benchmarks report aligned and rolling latency at two key counts. Write benchmarks report events/s for individual writes, batches, and batches with periodic synchronous publication.
 
-The minute-ranker benchmark uses 407,812 synthetic weighted samples per 15 minutes across 1,000 tenants, checks rankings against an independent oracle, and measures memory with a full four hours of history. [Production minute-ranker results](reports/Minute%20ranking%20benchmarks.md)
+The minute-ranker benchmark uses 407,812 synthetic weighted samples per 15 minutes across 1,000 tenants, checks rankings against an independent oracle, and measures memory with a full four hours of history. [Production minute-ranker results](docs/benchmarks.md)
 
 The following raw-engine reference measurements (default 24h layout, before configurable retention) are medians from three 700 ms runs on an Apple M4 Pro using Go 1.24.4 for darwin/arm64 and `MaxK=100`.
 
@@ -155,7 +153,7 @@ curl -fsS 'http://127.0.0.1:8090/v1/top?region=region-1&window=15m&k=10'
 
 Each example worker consumes one Kafka topic and publishes both tenant and region-wide flow totals. On restart it recovers contributions and per-partition next offsets from one PostgreSQL snapshot, catches up to Kafka, then serves rankings. Kafka and PostgreSQL drivers live in the worker example module. The query service and the ranking library use the standard library. [Worker setup, regional routing and recovery](examples/flowrank/README.md)
 
-For multi-tenant flow dashboards, the sizing note models a four-hour horizon from admitted sample rate and flow churn and includes measured process CPU and memory. [Sizing multi-tenant flow rankings](reports/Sizing%20multi-tenant%20flow%20rankings.md)
+For multi-tenant flow dashboards, the sizing note models a four-hour horizon from admitted sample rate and flow churn and includes measured process CPU and memory. [Sizing multi-tenant flow rankings](docs/capacity.md)
 
 - **Memory.** `MaxK` limits each published leaderboard. Mutable maps track every key, and the base ring retains up to 97 intersecting buckets for boundary queries. `MaxEventsPerBucket` defaults to unlimited. A positive limit rejects excess events with `ErrBucketFull`. On a 64-bit system each raw record occupies 32 bytes. At 1,000 events/s, one day of records alone takes about 2.6 GiB, before key bytes, maps, partially filled pages, and views held by readers. Coarse aggregates expire when their entire bucket leaves the horizon.
 - **Freshness and recovery.** Compare `AsOf()` with wall time to measure publication lag. Periodic ticks can coalesce when ranking is busy. A service that needs restart recovery can rebuild the retained interval from a durable event log. Retrying an accepted `Sum` event counts it again. For a partial batch failure, the returned count identifies the first unaccepted event.

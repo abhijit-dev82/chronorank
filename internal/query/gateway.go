@@ -1,4 +1,5 @@
-package main
+// Package query serves regional rankings by merging worker boards at a shared minute.
+package query
 
 import (
 	"context"
@@ -31,6 +32,15 @@ type gateway struct {
 	now     func() time.Time
 	timeout time.Duration
 	slots   chan struct{} // shared across simultaneous queries and regions
+}
+
+// New loads the regional worker routes and constructs the public HTTP handler.
+func New(routesFile string, timeout time.Duration) (http.Handler, error) {
+	routes, err := loadRoutes(routesFile)
+	if err != nil {
+		return nil, err
+	}
+	return newGateway(routes, http.DefaultClient, time.Now, timeout)
 }
 
 func newGateway(routes map[string][]string, client *http.Client, now func() time.Time, timeout time.Duration) (*gateway, error) {

@@ -1,201 +1,95 @@
 package chronorank
 
 import (
-	"errors"
-	"math"
-	"sync/atomic"
 	"time"
+
+	"github.com/abhijit-dev82/chronorank/internal/ring"
+	"github.com/abhijit-dev82/chronorank/internal/score"
 )
 
 // Engine is safe for concurrent use. Construct it with New and call Close
 // when finished. An Engine must never be copied.
 type Engine[T Score] struct {
-	cfg      Config
-	current  atomic.Pointer[generation[T]]
-	requests chan request[T]
-	done     chan struct{}
-}
-
-type operation uint8
-
-const (
-	opWriteOne operation = iota
-	opWriteBatch
-	opFlush
-	opShutdown
-)
-
-type request[T Score] struct {
-	op    operation
-	event Event[T]
-	batch []Event[T]
-	reply chan receipt
-}
-
-type receipt struct {
-	count     int
-	err       error
-	published <-chan struct{}
-}
-
-type publication[T Score] struct {
-	next *generation[T]
-	done chan struct{}
+	core ring.Engine[T, Event[T], Snapshot[T]]
 }
 
 // New starts one writer and one ordered snapshot publisher.
 func New[T Score](cfg Config) (*Engine[T], error) {
-	if cfg.Retention == 0 {
-		cfg.Retention = Horizon
+	e := new(Engine[T])
+	err := e.core.Init(ring.Config{
+		Retention:          cfg.Retention,
+		Mode:               score.Mode(cfg.Mode),
+		MaxK:               cfg.MaxK,
+		FlushInterval:      cfg.FlushInterval,
+		MaxEventsPerBucket: cfg.MaxEventsPerBucket,
+		Now:                cfg.Now,
+	}, topK[T])
+	if err != nil {
+		return nil, err
 	}
-	if cfg.Retention < basePeriod || cfg.Retention > Horizon || cfg.Retention%basePeriod != 0 {
-		return nil, errors.New("chronorank: raw retention must be a multiple of 15m, up to 24h")
-	}
-	if cfg.Mode != Sum && cfg.Mode != Max {
-		return nil, errors.New("chronorank: unknown aggregation mode")
-	}
-	if cfg.MaxK < 0 || cfg.FlushInterval < 0 || cfg.MaxEventsPerBucket < 0 {
-		return nil, errors.New("chronorank: limits and flush interval must be nonnegative")
-	}
-	if cfg.MaxK == 0 {
-		cfg.MaxK = 100
-	}
-	if cfg.FlushInterval == 0 {
-		cfg.FlushInterval = 100 * time.Millisecond
-	}
-	if cfg.Now == nil {
-		cfg.Now = time.Now
-	}
-	e := &Engine[T]{cfg: cfg, requests: make(chan request[T]), done: make(chan struct{})}
-	now := cfg.Now().UTC()
-	layout := newLayout(cfg.Retention)
-	e.current.Store(&generation[T]{asOf: now, layout: layout, buckets: make([]*bucketView[T], layout.slots)})
-	jobs := make(chan publication[T])
-	go e.publish(jobs)
-	go e.run(now, jobs)
 	return e, nil
 }
 
 // Write accepts one finite score with an event time in [now-Retention, now].
-func (e *Engine[T]) Write(event Event[T]) error {
-	return e.submit(request[T]{op: opWriteOne, event: event}).err
-}
+func (e *Engine[T]) Write(event Event[T]) error { return e.core.Write(event) }
 
 // WriteBatch applies events in order using a single processing timestamp.
 // On error it returns the number accepted before the rejected event. The
 // caller may reuse the slice when WriteBatch returns.
-func (e *Engine[T]) WriteBatch(events []Event[T]) (int, error) {
-	r := e.submit(request[T]{op: opWriteBatch, batch: events})
-	return r.count, r.err
-}
+func (e *Engine[T]) WriteBatch(events []Event[T]) (int, error) { return e.core.WriteBatch(events) }
 
 // Flush publishes a coherent generation and waits for its atomic swap.
-func (e *Engine[T]) Flush() error {
-	r := e.submit(request[T]{op: opFlush})
-	if r.err == nil {
-		<-r.published
-	}
-	return r.err
-}
+func (e *Engine[T]) Flush() error { return e.core.Flush() }
 
 // Close publishes accepted writes and stops both loops. It is idempotent.
 // The final generation remains readable with a fixed AsOf timestamp.
-func (e *Engine[T]) Close() error {
-	select {
-	case e.requests <- request[T]{op: opShutdown}:
-	case <-e.done:
-	}
-	<-e.done
-	return nil
+func (e *Engine[T]) Close() error { return e.core.Close() }
+
+// View pins a published generation, including the data needed by rolling
+// queries. Obtain one from Engine.View. Release long-lived views by dropping
+// references to them so the garbage collector can reclaim expired buckets.
+type View[T Score] struct {
+	core ring.View[T, Snapshot[T]]
 }
 
-func (e *Engine[T]) submit(req request[T]) receipt {
-	req.reply = make(chan receipt, 1)
-	select {
-	case e.requests <- req:
-		// The writer owns this request and always acknowledges it before exit.
-		return <-req.reply
-	case <-e.done:
-		return receipt{err: ErrClosed}
-	}
+// View loads one immutable generation with a single atomic pointer read.
+func (e *Engine[T]) View() View[T] {
+	return View[T]{core: e.core.View()}
 }
 
-func (e *Engine[T]) publish(jobs <-chan publication[T]) {
-	for job := range jobs {
-		job.next.rank(e.cfg.MaxK)
-		e.current.Store(job.next)
-		close(job.done)
-	}
-	close(e.done)
+// AsOf returns the watermark of the most recently published generation.
+func (e *Engine[T]) AsOf() time.Time { return e.View().AsOf() }
+
+// Aligned returns the published leaderboard for the UTC bucket containing at.
+func (e *Engine[T]) Aligned(at time.Time, period time.Duration) (Snapshot[T], error) {
+	return e.View().Aligned(at, period)
 }
 
-func (e *Engine[T]) run(now time.Time, jobs chan<- publication[T]) {
-	ticker := time.NewTicker(e.cfg.FlushInterval)
-	defer ticker.Stop()
-	defer close(jobs)
-	layout := e.current.Load().layout
-	slots := state[T]{layout: layout, buckets: make([]writeBucket[T], layout.slots)}
-	var inFlight <-chan struct{}
-	advance := func() {
-		if t := e.cfg.Now().UTC(); t.After(now) {
-			now = t
-		}
-	}
-	publish := func() {
-		done := make(chan struct{})
-		jobs <- publication[T]{next: slots.freeze(now), done: done}
-		inFlight = done
-	}
-	for {
-		select {
-		case <-ticker.C:
-			// Coalesce periodic ticks under load. Explicit flushes still act
-			// as barriers, with backpressure when the publisher is busy.
-			if inFlight != nil {
-				select {
-				case <-inFlight:
-				default:
-					continue
-				}
-			}
-			advance()
-			publish()
-		case req := <-e.requests:
-			advance()
-			switch req.op {
-			case opShutdown:
-				publish()
-				return
-			case opFlush:
-				publish()
-				req.reply <- receipt{published: inFlight}
-			case opWriteOne:
-				err := e.apply(&slots, now, req.event)
-				req.reply <- receipt{err: err}
-			case opWriteBatch:
-				var r receipt
-				for _, event := range req.batch {
-					r.err = e.apply(&slots, now, event)
-					if r.err != nil {
-						break
-					}
-					r.count++
-				}
-				req.reply <- r
-			}
-		}
-	}
+// Rolling returns the published leaderboard over [end-width, end).
+func (e *Engine[T]) Rolling(end time.Time, width time.Duration) (Snapshot[T], error) {
+	return e.View().Rolling(end, width)
 }
 
-func (e *Engine[T]) apply(slots *state[T], now time.Time, event Event[T]) error {
-	at := event.At.UTC()
-	switch {
-	case at.Before(now.Add(-e.cfg.Retention)):
-		return ErrExpired
-	case at.After(now):
-		return ErrFuture
-	case math.IsNaN(float64(event.Score)) || math.IsInf(float64(event.Score), 0):
-		return ErrScore
+// AsOf returns the processing timestamp captured when this generation froze.
+func (v View[T]) AsOf() time.Time { return v.core.AsOf() }
+
+// Aligned returns a pre-ranked, allocation-free snapshot for a retained 15m, 1h,
+// 6h or full-retention bucket. The current bucket includes accepted events through AsOf.
+// A bucket whose start has expired returns ErrExpired, even if its tail is
+// still retained. Use Rolling to query that tail.
+func (v View[T]) Aligned(at time.Time, period time.Duration) (Snapshot[T], error) {
+	return v.core.Aligned(at, period)
+}
+
+// Rolling ranks all contributions in [end-width, end). Width can be any
+// positive duration up to the configured retention. Both endpoints must be within the published
+// retention horizon. Each call uses private scratch space and one generation.
+func (v View[T]) Rolling(end time.Time, width time.Duration) (Snapshot[T], error) {
+	cached, limit, err := v.core.PlanRolling(end, width)
+	if err != nil || limit == 0 {
+		return cached, err
 	}
-	return slots.add(at, event.Key, event.Score, e.cfg.Mode, e.cfg.MaxEventsPerBucket, now)
+	scores := make(map[string]T)
+	v.core.Accumulate(end.Add(-width), end, scores)
+	return topK(scores, limit), nil
 }

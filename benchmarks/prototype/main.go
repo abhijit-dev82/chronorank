@@ -1,4 +1,6 @@
-// Command minutes is a standalone sizing experiment for minute-aligned SUM
+//go:build darwin || linux
+
+// Command prototype is a standalone sizing experiment for minute-aligned SUM
 // rankings. It uses generated IPv4 flow observations and no production input.
 package main
 
@@ -205,12 +207,12 @@ func usage() (time.Duration, float64) {
 	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
 		panic(err)
 	}
-	us := int64(ru.Utime.Sec+ru.Stime.Sec)*1e6 + int64(ru.Utime.Usec+ru.Stime.Usec)
+	cpu := time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
 	rss := float64(ru.Maxrss)
 	if runtime.GOOS == "linux" {
 		rss *= 1024
 	}
-	return time.Duration(us) * time.Microsecond, rss / (1 << 20)
+	return cpu, rss / (1 << 20)
 }
 
 func main() {

@@ -29,13 +29,17 @@ func benchmarkWindowStrategies(b *testing.B, cardinality int) {
 	start := now.Add(-time.Hour)
 	e := openEngine[int64](b, newTestClock(now), Config{MaxK: maxK})
 	keys := benchmarkKeys(cardinality)
-	log := make([]eventRecord[int64], eventCount)
+	type record struct {
+		offset time.Duration
+		key    string
+		score  int64
+	}
+	log := make([]record, eventCount)
 	batch := make([]Event[int64], 0, 256)
 	for i := range log {
 		offset := time.Duration(i) * (time.Hour / eventCount)
-		record := eventRecord[int64]{offset: offset, key: keys[i%len(keys)], score: int64(i%31 - 10)}
-		log[i] = record
-		batch = append(batch, Event[int64]{At: start.Add(offset), Key: record.key, Score: record.score})
+		log[i] = record{offset: offset, key: keys[i%len(keys)], score: int64(i%31 - 10)}
+		batch = append(batch, Event[int64]{At: start.Add(offset), Key: log[i].key, Score: log[i].score})
 		if len(batch) == cap(batch) || i == len(log)-1 {
 			writeAll(b, e, batch...)
 			batch = batch[:0]

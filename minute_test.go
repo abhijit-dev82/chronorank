@@ -240,3 +240,22 @@ func TestMinuteConcurrentPublication(t *testing.T) {
 	wg.Wait()
 	minuteExpect(t, r.View(), "tenant", 5*time.Minute, RankEntry[int64]{"flow", 450})
 }
+
+// An already-populated open minute needs no new storage for repeated keys.
+// In particular, adapting a caller's batch must not allocate a converted slice.
+func TestMinuteFacadeBatchAllocations(t *testing.T) {
+	r := newTestMinutes[int64](t, MinuteConfig{})
+	batch := make([]WindowEvent[int64], 256)
+	for i := range batch {
+		batch[i] = WindowEvent[int64]{At: time.Unix(0, 0), Group: "group", Key: "key", Score: 1}
+	}
+	minuteWrite(t, r, batch...)
+	allocs := testing.AllocsPerRun(100, func() {
+		if n, err := r.WriteBatch(batch); n != len(batch) || err != nil {
+			t.Fatalf("WriteBatch = %d, %v", n, err)
+		}
+	})
+	if allocs != 0 {
+		t.Errorf("WriteBatch allocated %.1f objects per warmed batch", allocs)
+	}
+}

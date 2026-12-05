@@ -1,0 +1,65 @@
+# How ChronoRank ranks events
+
+ChronoRank has two entry points. Use `Engine` for aligned leaderboards and rolling queries whose endpoints can fall anywhere within a minute. Use `MinuteRanker` to serve frequently requested windows such as the last 5 or 15 completed minutes across many tenants. The regional query service uses `MinuteRanker`.
+
+## From a raw event to an aligned leaderboard
+
+Suppose an engine retains four hours and uses `SUM`. At 10:07 UTC, key `red` contributes 6. One writer adds 6 directly to the key's score in **each** of three UTC buckets. Each level can therefore publish its own exact ranking, even when many small contributions add up to a winner across the longer bucket.
+
+```mermaid
+flowchart TD
+    W["Writer receives red +6 at 10:07 UTC"]
+    W --> Q["15m slot 8 · 10:00–10:15<br/>Update scores and append event"]
+    W --> H["1h slot 2 · 10:00–11:00<br/>Update scores"]
+    W --> F["4h slot 0 · 08:00–12:00<br/>Update scores"]
+    Q --> C["Flush freezes dirty slots<br/>and shares clean bucket views"]
+    H --> C
+    F --> C
+    C --> P["Publisher selects and orders Top-K<br/>for each changed slot"]
+    P --> A["One atomic pointer swap<br/>publishes all levels together"]
+    A --> X["Aligned query<br/>Return the slot's sorted snapshot"]
+    A --> Y["Rolling query<br/>Read totals and clipped edge events"]
+```
+
+Each level has a fixed array of primary slots and one overflow slot. For period `p` in seconds, the UTC bucket number is `floor(epoch_seconds / p)`. Its slot index is that number modulo the level's primary-slot count, and its `window_start` is the bucket number multiplied by `p`. Readers check the timestamp tag before using the slot. [Ring implementation](../internal/ring)
+
+![Three levels of primary slots and their overflow buckets at 14:07 UTC](ring-layout.svg)
+
+| Retention | 15-minute slots | 1-hour slots | 6-hour slots | Full-retention slots | Extra overflow slots |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4 hours | 16 | 4 | — | 1 × 4h | 3 |
+| 24 hours (default) | 96 | 24 | 4 | 1 × 24h | 4 |
+
+Other retention settings use whole 15-minute increments up to 24 hours. Each distinct period that fits has `ceil(retention / period)` primary slots. If the full-retention period already has a level, the engine uses that level once.
+
+**Who owns the data?** Only the writer mutates the slot's score map. At a flush it copies dirty maps and seals the visible length of each base bucket's event log. The publisher can then scan each changed map while the writer accepts more events. For a slot with M distinct keys, a bounded min-heap selects K winners in O(M log(K+1)) time. The publisher orders those winners by descending score, then ascending key for ties. A reader loads one immutable generation with one atomic pointer read. Aligned lookup is O(1) and allocates nothing. Base bucket views also retain complete scores and event logs for rolling queries.
+
+**What happens on wrap?** At 14:07 the four-hour horizon begins at 10:07. Both the 10:00 and 14:00 quarter-hours map to slot 8. The newer quarter-hour occupies the primary slot and the still-retained older one occupies overflow. A late 10:09 event still updates the 10:00 bucket. Once the cutoff reaches 10:15, the writer can clear and reuse that score map and release its event pages. A reader holding an earlier generation can finish using its immutable view.
+
+## A rolling query with two partial buckets
+
+Take these six events from one UTC day and a published view as of 10:33. The aligned 15-minute bucket containing 10:07 gives **blue 9, red 6**. A 30-minute rolling query ending at 10:32 covers **[10:02, 10:32)** and gives **red 9, blue 8**.
+
+| UTC bucket | Events | Contributions to the rolling query |
+| --- | --- | --- |
+| 10:00–10:15 | 10:01 blue +9, 10:07 red +6 | Scan the left edge. Include red +6. |
+| 10:15–10:30 | 10:16 blue +7, 10:28 red +3 | Use the complete bucket's scores. Include blue +7 and red +3. |
+| 10:30–10:45 | 10:31 blue +1, 10:32 red +20 | Scan the right edge. Include blue +1. The event exactly at 10:32 falls outside this window. |
+
+The rolling reader merges scores for **every key** in complete base buckets, adds the events inside the clipped edges, and selects Top-K from those totals. A key below K in several buckets can still win overall. Work scales with the distinct keys in complete buckets and the events in up to two boundary buckets. When the requested interval exactly matches an aligned bucket, the reader can return its cached Top-K.
+
+## How the regional service serves 5-minute and 15-minute rankings
+
+A regional worker uses a sparse table indexed by UTC minute. Each minute contains scores by group and key. In the flow example a sample updates its tenant group and a region-wide group for its shard. For integer `SUM`, publishing the next minute adds entering minute totals and subtracts expiring totals for each configured width. Late writes to retained minutes are incorporated at publication. `MAX` and floating-point `SUM` rebuild from the retained minute aggregates. One atomic swap exposes all group and window rankings for the same exclusive end time. [Minute aggregation](../internal/minute) · [Flow worker](../examples/flowrank)
+
+```mermaid
+flowchart TD
+    G["Gateway pins selected region and UTC minute<br/>Example: 15m ending at 10:32"]
+    G --> A["Worker A<br/>Published Top-K for 10:17–10:32"]
+    G --> B["Worker B<br/>Published Top-K for 10:17–10:32"]
+    A --> M["Check both end times and merge<br/>sorted lists with a max-heap"]
+    B --> M
+    M --> R["One regional Top-K"]
+```
+
+At 10:32:40 the gateway requests the completed window **[10:17, 10:32)** from each worker in the selected region. Supplying a tenant selects that tenant's group on each worker. Workers answer from published boards without scanning the minute table. The gateway requires every worker to return the pinned minute and returns an error if one cannot serve it. Exact merging requires every contribution to a given ranked key in that region to reach the same worker, including contributions from different tenants when querying region-wide totals. [Regional query gateway](../cmd/rankquery)

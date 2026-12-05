@@ -6,9 +6,9 @@ Size each ranker replica from the samples it admits, the number of distinct flow
 
 **For 407,812 admitted flow samples every 15 minutes across 1,000 tenants, start the four-hour minute-aligned ranker pilot at 2 vCPU and 2 GiB per full replica.** The observed interval averages 453.12 samples/s. If that rate holds for four hours, the ranker receives 6,524,992 samples. An even split averages 27.19 samples per tenant per minute. The peak rate and distribution across actual tenants remain unknown.
 
-The production four-hour `MinuteRanker` measured **119 MiB peak RSS** for four recurring flow keys per tenant and **321 MiB** for four fresh keys per tenant per minute (960,000 over four hours). In the fresh-key case, it published all 4,000 boards in 50.94 ms per simulated minute. The production probe measured those two profiles. [Production measurements, workload and reproduction](Minute%20ranking%20benchmarks.md)
+The production four-hour `MinuteRanker` measured **119 MiB peak RSS** for four recurring flow keys per tenant and **321 MiB** for four fresh keys per tenant per minute (960,000 over four hours). In the fresh-key case, it published all 4,000 boards in 50.94 ms per simulated minute. The production probe measured those two profiles. [Production measurements, workload and reproduction](benchmarks.md)
 
-The historical sizing prototype used that same record count, with 1,000 evenly active tenants and 5m, 15m, 1h and 4h Top-100 boards published once per minute. A board with fewer than 100 flows returns all its active flows. Each row below is a separate synthetic run on an Apple M4 Pro, Go 1.24.4, with `GOMAXPROCS=2` and `GOMEMLIMIT=1GiB`. Each run filled 240 minutes of state, measured the next 30 simulated minutes, and checked rankings against a full sort for the first and last tenant at every window size. [Sizing probe](../testdata/capacity/minutes/main.go)
+The historical sizing prototype used that same record count, with 1,000 evenly active tenants and 5m, 15m, 1h and 4h Top-100 boards published once per minute. A board with fewer than 100 flows returns all its active flows. Each row below is a separate synthetic run on an Apple M4 Pro, Go 1.24.4, with `GOMAXPROCS=2` and `GOMEMLIMIT=1GiB`. Each run filled 240 minutes of state, measured the next 30 simulated minutes, and checked rankings against a full sort for the first and last tenant at every window size. [Sizing probe](../benchmarks/prototype/main.go)
 
 | Flow identities at the supplied rate | Distinct tenant-flow pairs over 4h | Live heap after GC | Peak process RSS | CPU time per simulated minute |
 | --- | ---: | ---: | ---: | ---: |
@@ -19,9 +19,9 @@ The historical sizing prototype used that same record count, with 1,000 evenly a
 The prototype’s every-sample-new run left approximately 2× headroom in a 2 GiB allocation. Measure that churn profile on the production ranker before relying on this margin. The 2 vCPU allowance provides room for bursts and replay. These measurements cover in-order, already decoded IPv4 samples and one published generation of results at a time. Replay against the target hardware with actual flow keys, tenant skew, lateness, concurrent readers, and peak input to establish the production allocation. If a restart must catch up four hours in 15 minutes with ongoing live ingest, the database or Kafka path must deliver roughly **7,703 samples/s** through consumption and application at this observed average.
 
 ```sh
-GOMEMLIMIT=1GiB go run ./testdata/capacity/minutes -tenants=1000 -samples-per-15m=407812 -flows-per-tenant-minute=4
-GOMEMLIMIT=1GiB go run ./testdata/capacity/minutes -tenants=1000 -samples-per-15m=407812 -flows-per-tenant-minute=4 -churn
-GOMEMLIMIT=1GiB go run ./testdata/capacity/minutes -tenants=1000 -samples-per-15m=407812 -unique-per-event
+GOMEMLIMIT=1GiB go run ./benchmarks/prototype -tenants=1000 -samples-per-15m=407812 -flows-per-tenant-minute=4
+GOMEMLIMIT=1GiB go run ./benchmarks/prototype -tenants=1000 -samples-per-15m=407812 -flows-per-tenant-minute=4 -churn
+GOMEMLIMIT=1GiB go run ./benchmarks/prototype -tenants=1000 -samples-per-15m=407812 -unique-per-event
 ```
 
 The raw-event `Engine` accepts `Config.Retention` in 15-minute increments from 15 minutes to 24 hours. At this rate, four hours contain **199 MiB** of raw record payload. The 24-hour default retains 39,149,952 observations, with **1.17 GiB** of raw record payload before page rounding, flow keys, score maps, snapshots and GC.
@@ -46,7 +46,7 @@ CPU depends on admitted samples, unique keys entering and expiring from each win
 
 ### Historical prototype measurements
 
-The prototype maintained 32 equally sized tenants and published 128 Top-100 boards each minute. These are medians from three fresh processes per row on an Apple M4 Pro, Go 1.24.4, darwin/arm64, `GOMAXPROCS=2`, with a 280 MiB Go soft memory limit. Each process warmed 240 simulated minutes, measured the next 30, and compared two tenants' results in every window with an independent full sort. CPU is process user plus system time per simulated minute. Peak RSS is the process high-water mark through the measurement, and includes the warmup. The hot path aggregates already decoded observations and uses a packed IPv4 key. [Sizing prototype](../testdata/capacity/minutes/main.go)
+The prototype maintained 32 equally sized tenants and published 128 Top-100 boards each minute. These are medians from three fresh processes per row on an Apple M4 Pro, Go 1.24.4, darwin/arm64, `GOMAXPROCS=2`, with a 280 MiB Go soft memory limit. Each process warmed 240 simulated minutes, measured the next 30, and compared two tenants' results in every window with an independent full sort. CPU is process user plus system time per simulated minute. Peak RSS is the process high-water mark through the measurement, and includes the warmup. The hot path aggregates already decoded observations and uses a packed IPv4 key. [Sizing prototype](../benchmarks/prototype/main.go)
 
 | Samples/s across all tenants | Distinct tenant-flow keys per minute | Distinct over 4h | Live heap after GC | Peak RSS | CPU time per minute |
 | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -54,23 +54,23 @@ The prototype maintained 32 equally sized tenants and published 128 Top-100 boar
 | 2,048 | 4,096 new each minute | 983,040 | 124 MiB | 155 MiB | 16.6 ms |
 | 15,625 | 16,384 recurring | 16,384 | 204 MiB | 256 MiB | 15.2 ms |
 
-For a pilot matching the last row, start with **2 vCPU and 1 GiB per ranker replica**. This provides about four times the measured process peak and CPU headroom for bursts. It is a trial allocation for minute-aligned, in-order ranking. The experiment excludes UDP/queueing, sFlow decoding, late corrections, database/Kafka replay, API serialization and overlapping client-held generations. The production minute ranker supports opaque string keys and uses its own storage layout. Its measured 1,000-tenant fixtures are documented separately. [Production minute benchmarks](Minute%20ranking%20benchmarks.md) Validate the pilot at actual tenant skew and the required recovery speed before choosing a production allocation.
+For a pilot matching the last row, start with **2 vCPU and 1 GiB per ranker replica**. This provides about four times the measured process peak and CPU headroom for bursts. It is a trial allocation for minute-aligned, in-order ranking. The experiment excludes UDP/queueing, sFlow decoding, late corrections, database/Kafka replay, API serialization and overlapping client-held generations. The production minute ranker supports opaque string keys and uses its own storage layout. Its measured 1,000-tenant fixtures are documented separately. [Production minute benchmarks](benchmarks.md) Validate the pilot at actual tenant skew and the required recovery speed before choosing a production allocation.
 
 ```sh
-GOMEMLIMIT=280MiB go run ./testdata/capacity/minutes
-GOMEMLIMIT=280MiB go run ./testdata/capacity/minutes -churn
-GOMEMLIMIT=280MiB go run ./testdata/capacity/minutes -samples-per-second=15625 -flows-per-tenant-minute=512
-go run ./testdata/capacity
+GOMEMLIMIT=280MiB go run ./benchmarks/prototype
+GOMEMLIMIT=280MiB go run ./benchmarks/prototype -churn
+GOMEMLIMIT=280MiB go run ./benchmarks/prototype -samples-per-second=15625 -flows-per-tenant-minute=512
+go run ./benchmarks/raw
 ```
 
 ## Raw-event engine
 
-The raw-event `Engine` retains timestamped records for arbitrary rolling endpoints. Its retention defaults to 24 hours. Set `Config.Retention` to `4 * time.Hour` to shorten the storage horizon to four hours while continuing to serve narrower queries. Every retained sample requires 32 bytes of raw record payload on 64-bit systems, plus key contents, mutable and published maps, and query scratch space. For the illustrative 15,625 samples/s fabric, four hours of raw records alone would occupy **6.71 GiB**. At 24 hours the floor is **40.23 GiB per full copy**. These figures apply to raw retention, separately from the minute-aggregation prototype. [Storage implementation](../ring.go)
+The raw-event `Engine` retains timestamped records for arbitrary rolling endpoints. Its retention defaults to 24 hours. Set `Config.Retention` to `4 * time.Hour` to shorten the storage horizon to four hours while continuing to serve narrower queries. Every retained sample requires 32 bytes of raw record payload on 64-bit systems, plus key contents, mutable and published maps, and query scratch space. For the illustrative 15,625 samples/s fabric, four hours of raw records alone would occupy **6.71 GiB**. At 24 hours the floor is **40.23 GiB per full copy**. These figures apply to raw retention, separately from the minute-aggregation prototype. [Storage implementation](../internal/ring/ring.go)
 
-The historical raw-engine probe used a separate engine per tenant, 16 tenants, 4,096 reused string keys per tenant, Top-100, and one observation per key in each of 16 quarter-hours. Across three fresh processes, after 1,048,576 observations and a flush, the median live heap after GC was **167 MiB**. Peak RSS through rolling queries and repeated publications was **339 MiB**. With batched input, admission used **0.296 CPU-seconds** in total. A write plus flush for one already populated tenant took **0.994 ms of CPU**. An arbitrary-ended four-hour read used **2.08 ms of CPU per tenant query**. Publication was explicit in this test. At the library default of 100 ms, the number of tenants with dirty maps at each tick is important. This probe measured a four-hour fill at the 24-hour default. [Raw-engine probe](../testdata/capacity/current.go)
+The historical raw-engine probe used a separate engine per tenant, 16 tenants, 4,096 reused string keys per tenant, Top-100, and one observation per key in each of 16 quarter-hours. Across three fresh processes, after 1,048,576 observations and a flush, the median live heap after GC was **167 MiB**. Peak RSS through rolling queries and repeated publications was **339 MiB**. With batched input, admission used **0.296 CPU-seconds** in total. A write plus flush for one already populated tenant took **0.994 ms of CPU**. An arbitrary-ended four-hour read used **2.08 ms of CPU per tenant query**. Publication was explicit in this test. At the library default of 100 ms, the number of tenants with dirty maps at each tick is important. This probe measured a four-hour fill at the 24-hour default. [Raw-engine probe](../benchmarks/raw/main.go)
 
 ## Production sizing inputs
 
 Extract peak admitted samples/s, distinct flow keys per tenant per minute, and the four-hour unique count from the existing flow database. Keep the busiest tenant visible in these figures. Test with the real key representation, publication cadence, expected query fan-out, and overlapping readers. If every replica processes the entire fabric, budget a full copy per replica. For partitioned deployments, budget each worker for its assigned tenants including the busiest one.
 
-During a four-hour restore, a 15-minute catch-up target while live traffic continues requires a gross rate of at least **17 times** live throughput under a constant arrival rate. At 15,625 samples/s that's about **266,000 samples/s**, including new arrivals. Measure read, decode, apply, and publish together before assigning resources for recovery. Follow peak RSS, CPU-seconds, p99 publication lag and dropped samples during normal operation and recovery. [Recovery design](Choosing%20a%20ranking%20engine.md#restore-four-hours-from-the-database-then-follow-kafka) · [Go memory and GC](https://go.dev/doc/gc-guide)
+During a four-hour restore, a 15-minute catch-up target while live traffic continues requires a gross rate of at least **17 times** live throughput under a constant arrival rate. At 15,625 samples/s that's about **266,000 samples/s**, including new arrivals. Measure read, decode, apply, and publish together before assigning resources for recovery. Follow peak RSS, CPU-seconds, p99 publication lag and dropped samples during normal operation and recovery. [Recovery design](evaluation.md#restore-four-hours-from-the-database-then-follow-kafka) · [Go memory and GC](https://go.dev/doc/gc-guide)

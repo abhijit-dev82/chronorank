@@ -1,4 +1,6 @@
-// Run with go run ./testdata/capacity on Linux or macOS. This probe uses the
+//go:build darwin || linux
+
+// Run with go run ./benchmarks/raw on Linux or macOS. This probe uses the
 // public engine API and synthetic time. Each invocation measures a new process.
 package main
 
@@ -41,7 +43,7 @@ func memory(label string) {
 	runtime.GC()
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
-	rssBytes := usage().Maxrss
+	rssBytes := int64(usage().Maxrss)
 	if runtime.GOOS == "linux" {
 		rssBytes *= 1024
 	}
@@ -64,9 +66,6 @@ func must(err error) {
 }
 
 func main() {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		panic("peak RSS conversion supports Darwin and Linux")
-	}
 	runtime.GOMAXPROCS(2)
 	fmt.Printf("%s %s/%s GOMAXPROCS=2 tenants=%d keys_per_tenant=%d events=%d\n",
 		runtime.Version(), runtime.GOOS, runtime.GOARCH, tenants, keys, tenants*keys*buckets)

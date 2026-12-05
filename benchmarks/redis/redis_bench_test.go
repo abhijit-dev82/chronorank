@@ -1,6 +1,6 @@
 //go:build ignore
 
-// Run this optional experiment by passing this file explicitly to go test.
+// Run with go test -run '^$' -bench=. ./benchmarks/redis/redis_bench_test.go.
 // It starts a disposable Redis process on a private Unix socket (no TCP).
 package comparison
 

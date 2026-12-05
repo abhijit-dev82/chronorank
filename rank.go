@@ -3,6 +3,8 @@ package chronorank
 import (
 	"cmp"
 	"slices"
+
+	"github.com/abhijit-dev82/chronorank/internal/topk"
 )
 
 // Score is a numeric type supported by the ranking engine.
@@ -43,51 +45,33 @@ func ahead[T Score](a, b RankEntry[T]) bool {
 	return a.Key < b.Key
 }
 
-// topK keeps the worst retained candidate at the root. Draining this heap
-// into its own tail leaves the backing array in best-to-worst order.
 func topK[T Score](scores map[string]T, k int) Snapshot[T] {
-	limit := min(k, len(scores))
-	if limit <= 0 {
-		return Snapshot[T]{}
-	}
-	worse := func(a, b RankEntry[T]) bool { return ahead(b, a) }
-	entries := make([]RankEntry[T], 0, limit)
-	for key, score := range scores {
-		candidate := RankEntry[T]{Key: key, Score: score}
-		if len(entries) < limit {
-			entries = append(entries, candidate)
-			if len(entries) == limit {
-				buildHeap(entries, worse)
-			}
-		} else if ahead(candidate, entries[0]) {
-			entries[0] = candidate
-			siftDown(entries, 0, worse)
-		}
-	}
-	for end := len(entries) - 1; end > 0; end-- {
-		entries[0], entries[end] = entries[end], entries[0]
-		siftDown(entries[:end], 0, worse)
-	}
-	return Snapshot[T]{entries: entries}
+	return Snapshot[T]{entries: topk.Select(scores, k, func(key string, value T) RankEntry[T] {
+		return RankEntry[T]{Key: key, Score: value}
+	}, ahead[T])}
 }
 
-// before(a, b) reports whether a belongs nearer the root than b.
-func buildHeap[E any](h []E, before func(a, b E) bool) {
-	for root := len(h)/2 - 1; root >= 0; root-- {
-		siftDown(h, root, before)
-	}
+// DistributedMerger combines sorted, key-disjoint shard leaderboards.
+type DistributedMerger[T Score] interface {
+	MergeTopK(shardResults [][]RankEntry[T], k int) []RankEntry[T]
 }
 
-func siftDown[E any](h []E, root int, before func(a, b E) bool) {
-	for root < len(h)/2 {
-		child := root*2 + 1
-		if right := child + 1; right < len(h) && before(h[right], h[child]) {
-			child = right
-		}
-		if !before(h[child], h[root]) {
-			return
-		}
-		h[root], h[child] = h[child], h[root]
-		root = child
-	}
+// HeapMerger implements DistributedMerger. Its zero value is ready for use.
+type HeapMerger[T Score] struct{}
+
+// MergeTopK delegates to the package function of the same name.
+func (HeapMerger[T]) MergeTopK(shardResults [][]RankEntry[T], k int) []RankEntry[T] {
+	return MergeTopK(shardResults, k)
+}
+
+// MergeTopK returns up to k entries from separately ranked shards. Each
+// shard must supply its top k (or all of its entries if smaller), ordered by
+// descending score and ascending key for ties. Float NaNs rank last.
+// Each key must belong to exactly one shard. Repeated keys are emitted as
+// separate entries, so route by key before aggregating a distributed sum.
+//
+// The inputs are left intact and the returned slice belongs to the caller.
+// For S shards the work is O(S + k log(S+1)), with O(S) auxiliary space.
+func MergeTopK[T Score](shardResults [][]RankEntry[T], k int) []RankEntry[T] {
+	return topk.Merge(shardResults, k, ahead[T])
 }

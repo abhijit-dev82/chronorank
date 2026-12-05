@@ -1,8 +1,11 @@
-package chronorank
+// Package ring implements immutable rankings over raw event-time windows.
+package ring
 
 import (
 	"maps"
 	"time"
+
+	"github.com/abhijit-dev82/chronorank/internal/score"
 )
 
 // A 24h interval can intersect two buckets with the same modulo index.
@@ -69,13 +72,13 @@ const eventsPerPage = 256
 // An offset into a 15-minute bucket carries full nanosecond precision in
 // eight bytes. Keeping records in fixed pages avoids moving a hot bucket's
 // entire history when it grows.
-type eventRecord[T Score] struct {
+type eventRecord[T score.Score] struct {
 	offset time.Duration
 	key    string
 	score  T
 }
 
-type eventLog[T Score] struct {
+type eventLog[T score.Score] struct {
 	pages []*[eventsPerPage]eventRecord[T]
 	count int
 }
@@ -96,13 +99,13 @@ func (l eventLog[T]) prefix() eventLog[T] {
 	return l
 }
 
-func (l *eventLog[T]) accumulate(scores map[string]T, mode Mode, from, until time.Duration) {
+func (l *eventLog[T]) accumulate(scores map[string]T, mode score.Mode, from, until time.Duration) {
 	remaining := l.count
 	for _, page := range l.pages {
 		n := min(remaining, eventsPerPage)
 		for _, event := range page[:n] {
 			if event.offset >= from && event.offset < until {
-				combine(scores, event.key, event.score, mode)
+				score.Combine(scores, event.key, event.score, mode)
 			}
 		}
 		remaining -= n
@@ -112,20 +115,20 @@ func (l *eventLog[T]) accumulate(scores map[string]T, mode Mode, from, until tim
 // Only the writer goroutine accesses a state. A bucket with an empty map is
 // vacant, so epoch zero is a valid window start. A clean bucket holds its most
 // recently detached view, which can be reused across publication generations.
-type state[T Score] struct {
+type state[T score.Score, S any] struct {
 	layout  *ringLayout
-	buckets []writeBucket[T]
+	buckets []writeBucket[T, S]
 }
 
-type writeBucket[T Score] struct {
+type writeBucket[T score.Score, S any] struct {
 	windowStart int64
 	scores      map[string]T
 	events      eventLog[T] // base resolution only
-	view        *bucketView[T]
+	view        *bucketView[T, S]
 	dirty       bool
 }
 
-func (b *writeBucket[T]) clear() {
+func (b *writeBucket[T, S]) clear() {
 	clear(b.scores)
 	// Readers can hold an earlier immutable prefix. Never clear or reuse an
 	// expired bucket's pages, even after dropping our view reference.
@@ -138,7 +141,7 @@ func (b *writeBucket[T]) clear() {
 // Claim a slot for start. Two *live* occupants of an index must be the
 // oldest and newest buckets. Keep the newer occupant in the primary slot,
 // regardless of their event arrival order.
-func (s *state[T]) claim(r ringLevel, start, cutoff int64) *writeBucket[T] {
+func (s *state[T, S]) claim(r ringLevel, start, cutoff int64) *writeBucket[T, S] {
 	b := &s.buckets[r.index(start)]
 	if len(b.scores) > 0 {
 		if b.windowStart == start {
@@ -165,7 +168,7 @@ func (s *state[T]) claim(r ringLevel, start, cutoff int64) *writeBucket[T] {
 	return b
 }
 
-func (s *state[T]) add(at time.Time, key string, value T, mode Mode, limit int, now time.Time) error {
+func (s *state[T, S]) add(at time.Time, key string, value T, mode score.Mode, limit int, now time.Time) error {
 	second := at.Unix()
 	cutoff := now.Add(-s.layout.retention).Unix()
 	base := s.layout.levels[0]
@@ -173,15 +176,15 @@ func (s *state[T]) add(at time.Time, key string, value T, mode Mode, limit int, 
 	// Check admission before updating any aggregate. The cap covers all raw
 	// events in this bucket, including the retained fringe at rollover.
 	if limit > 0 && b.events.count >= limit {
-		return ErrBucketFull
+		return score.ErrBucketFull
 	}
 	offset := time.Duration(second-b.windowStart)*time.Second + time.Duration(at.Nanosecond())
 	b.events.append(offset, key, value)
-	combine(b.scores, key, value, mode)
+	score.Combine(b.scores, key, value, mode)
 	b.dirty = true
 	for _, r := range s.layout.levels[1:] {
 		b = s.claim(r, floorSecond(second, r.seconds), cutoff)
-		combine(b.scores, key, value, mode)
+		score.Combine(b.scores, key, value, mode)
 		b.dirty = true
 	}
 	return nil
@@ -189,21 +192,21 @@ func (s *state[T]) add(at time.Time, key string, value T, mode Mode, limit int, 
 
 // One atomic root load selects all the views from one publication. A detached
 // view is completed by the ordered publisher before its generation is visible.
-type generation[T Score] struct {
+type generation[T score.Score, S any] struct {
 	asOf    time.Time
 	layout  *ringLayout
-	buckets []*bucketView[T]
-	pending []*bucketView[T]
+	buckets []*bucketView[T, S]
+	pending []*bucketView[T, S]
 }
 
-type bucketView[T Score] struct {
+type bucketView[T score.Score, S any] struct {
 	windowStart int64
-	top         Snapshot[T]
+	top         S
 	scores      map[string]T
 	events      eventLog[T]
 }
 
-func (g *generation[T]) lookup(period time.Duration, at time.Time) *bucketView[T] {
+func (g *generation[T, S]) lookup(period time.Duration, at time.Time) *bucketView[T, S] {
 	for _, r := range g.layout.levels {
 		if period != time.Duration(r.seconds)*time.Second {
 			continue
@@ -223,8 +226,8 @@ func (g *generation[T]) lookup(period time.Duration, at time.Time) *bucketView[T
 // freeze runs on the writer. Cloning dirty maps gives the publisher its own
 // input for heap selection while writes continue. Sharing a length/capacity-
 // limited prefix of the append-only base event log requires no event copies.
-func (s *state[T]) freeze(now time.Time) *generation[T] {
-	g := &generation[T]{asOf: now.UTC(), layout: s.layout, buckets: make([]*bucketView[T], s.layout.slots)}
+func (s *state[T, S]) freeze(now time.Time) *generation[T, S] {
+	g := &generation[T, S]{asOf: now.UTC(), layout: s.layout, buckets: make([]*bucketView[T, S], s.layout.slots)}
 	cutoff := now.Add(-s.layout.retention).Unix()
 	for _, r := range g.layout.levels {
 		oldest := floorSecond(cutoff, r.seconds)
@@ -238,7 +241,7 @@ func (s *state[T]) freeze(now time.Time) *generation[T] {
 				continue
 			}
 			if b.dirty {
-				b.view = &bucketView[T]{
+				b.view = &bucketView[T, S]{
 					windowStart: b.windowStart,
 					scores:      maps.Clone(b.scores),
 					events:      b.events.prefix(),
@@ -255,7 +258,7 @@ func (s *state[T]) freeze(now time.Time) *generation[T] {
 // rank runs on the single publisher, once per generation in freeze order.
 // Only base views need complete score tables after ranking, for exact rolling
 // queries. Every nonempty base view has a nonempty event log.
-func (g *generation[T]) rank(maxK int) {
+func (g *generation[T, S]) rank(maxK int, topK func(map[string]T, int) S) {
 	for _, b := range g.pending {
 		b.top = topK(b.scores, maxK)
 		if b.events.count == 0 {

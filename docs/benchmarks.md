@@ -15,7 +15,7 @@ Each result is the median of three 300 ms benchmark means. Each iteration loads 
 
 ## Four hours and 1,000 tenants
 
-The load generator submitted **407,812 samples per 15 minutes across all tenants**, distributed evenly in event time and round-robin across tenants. Four hours represent 6,524,992 contributions. The ranker retains minute totals. Every minute it published 5m, 15m, 1h and 4h boards for all tenants, each capped at 100 entries. The key was a 16-byte binary string representing a directional IPv4 five-tuple. Each normalized contribution was an `int64` estimated byte count. [Capacity probe](../testdata/capacity/production/main.go)
+The load generator submitted **407,812 samples per 15 minutes across all tenants**, distributed evenly in event time and round-robin across tenants. Four hours represent 6,524,992 contributions. The ranker retains minute totals. Every minute it published 5m, 15m, 1h and 4h boards for all tenants, each capped at 100 entries. The key was a 16-byte binary string representing a directional IPv4 five-tuple. Each normalized contribution was an `int64` estimated byte count. [Capacity probe](../benchmarks/minute/main.go)
 
 | Four-hour profile | Recurring keys | Short-lived keys |
 | --- | ---: | ---: |
@@ -38,6 +38,6 @@ These are ranker measurements on ordered synthetic data. A deployment also pays 
 
 ```sh
 go test -run '^$' -bench '^BenchmarkMinuteHotWindows$' -benchmem -benchtime=300ms -count=3
-GOMEMLIMIT=1GiB go run ./testdata/capacity/production
-GOMEMLIMIT=1GiB go run ./testdata/capacity/production -churn
+GOMEMLIMIT=1GiB go run ./benchmarks/minute
+GOMEMLIMIT=1GiB go run ./benchmarks/minute -churn
 ```

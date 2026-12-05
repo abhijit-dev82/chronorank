@@ -7,6 +7,8 @@ import (
 	"log"
 	"net/http"
 	"time"
+
+	"github.com/abhijit-dev82/chronorank/internal/query"
 )
 
 func main() {
@@ -17,11 +19,7 @@ func main() {
 	if *routesFile == "" || flag.NArg() != 0 {
 		log.Fatal("specify -routes <file> and optional -listen and -timeout")
 	}
-	routes, err := loadRoutes(*routesFile)
-	if err != nil {
-		log.Fatal(err)
-	}
-	g, err := newGateway(routes, http.DefaultClient, time.Now, *timeout)
+	g, err := query.New(*routesFile, *timeout)
 	if err != nil {
 		log.Fatal(err)
 	}

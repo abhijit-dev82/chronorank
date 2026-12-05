@@ -84,7 +84,7 @@ The query service pins the exclusive end to the UTC minute at request arrival. A
 | 502 | Invalid worker response, including conflicting boundaries or duplicate keys visible in the returned boards. |
 | 503 / 504 | A worker is unavailable or still publishing, or the query deadline expired. The default deadline is two seconds and can be set with `-timeout`. |
 
-The capacity figures in the [minute benchmark](../../reports/Minute%20ranking%20benchmarks.md) cover tenant boards in the library. Regional boards add state proportional to the distinct flows in each worker. The HTTP request also includes worker round trips and a heap merge.
+The capacity figures in the [minute benchmark](../../docs/benchmarks.md) cover tenant boards in the library. Regional boards add state proportional to the distinct flows in each worker. The HTTP request also includes worker round trips and a heap merge.
 
 ## Recovery contract
 

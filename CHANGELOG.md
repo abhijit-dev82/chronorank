@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Moved engine and query implementations under `internal/` and documented slot reuse and snapshot publication in the [architecture guide](docs/architecture.md).
 - Added a regional HTTP query service with tenant filtering, minute-aligned worker queries, and a merged Top-K across disjoint Kafka topic shards.
 
 - Added grouped minute-aligned leaderboards with configurable retention, cached 5m and 15m reads, and incremental integer SUM expiry.

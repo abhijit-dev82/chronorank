@@ -125,6 +125,9 @@ func TestIdleEvictionAndSnapshotLifetime(t *testing.T) {
 	writeAll(t, e, Event[int64]{At: now, Key: "old", Score: 8})
 	mustFlush(t, e)
 	oldView := e.View()
+	if oldView != e.View() {
+		t.Fatal("views of the same published generation must compare equal")
+	}
 	held, err := oldView.Aligned(now, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -257,7 +260,7 @@ func TestConfigurableRawRetention(t *testing.T) {
 	if err != nil || s.Len() != 1 || s.At(0).Score != 3 {
 		t.Fatalf("pinned generation: %v %v", s.Entries(), err)
 	}
-	for _, d := range []time.Duration{-1, time.Minute, 16 * time.Minute, Horizon + basePeriod} {
+	for _, d := range []time.Duration{-1, time.Minute, 16 * time.Minute, Horizon + 15*time.Minute} {
 		if bad, err := New[int64](Config{Retention: d}); err == nil {
 			bad.Close()
 			t.Fatalf("accepted invalid raw retention %v", d)

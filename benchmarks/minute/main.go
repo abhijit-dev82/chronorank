@@ -1,4 +1,6 @@
-// Command production measures the public minute ranker on normalized synthetic
+//go:build darwin || linux
+
+// Command minute measures the public minute ranker on normalized synthetic
 // flow observations. Run each distribution in a fresh process (Linux or macOS).
 package main
 
