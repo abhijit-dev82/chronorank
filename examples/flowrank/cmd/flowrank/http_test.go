@@ -15,10 +15,11 @@ import (
 
 func TestWorkerHTTP(t *testing.T) {
 	end := time.Date(2026, 3, 12, 11, 24, 0, 0, time.UTC)
-	r, err := chronorank.NewMinuteRanker[int64](chronorank.MinuteConfig{MaxK: rankapi.MaxK})
+	r, closeRanker, err := newWorkerRanker("minute", 4*time.Hour, nil, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(closeRanker)
 	at := end.Add(-time.Minute)
 	_, err = r.WriteBatch([]chronorank.WindowEvent[int64]{
 		{At: at, Group: "blue", Key: "a", Score: 5},
@@ -33,7 +34,8 @@ func TestWorkerHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ready atomic.Bool
-	handler := workerHandler(r, &ready)
+	const metricID = "json:counters.packets"
+	handler := workerHandler(r, &ready, metricID)
 	request := func(uri string, status int) rankapi.Board {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -48,6 +50,9 @@ func TestWorkerHTTP(t *testing.T) {
 			}
 			if !b.AsOf.Equal(end) {
 				t.Fatalf("%s: as_of=%s; want %s", uri, b.AsOf, end)
+			}
+			if b.MetricID != metricID {
+				t.Fatalf("%s: metric_id=%q, want %q", uri, b.MetricID, metricID)
 			}
 		}
 		return b

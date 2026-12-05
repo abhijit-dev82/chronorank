@@ -13,6 +13,7 @@ Applications import `github.com/abhijit-dev82/chronorank/pkg/chronorank`. The pu
 | Location | Responsibility |
 | --- | --- |
 | [pkg/chronorank](pkg/chronorank) | Public Go API, executable usage examples, tests and microbenchmarks |
+| [pkg/metric](pkg/metric) and [adapters/protobuf](adapters/protobuf) | Numeric score selection by JSON field path or protobuf message descriptor |
 | [internal/ring](internal/ring) | Hierarchical rings, timestamped events and atomic publication for arbitrary endpoints |
 | [internal/minute](internal/minute) | Sparse minute buckets and grouped trailing-window leaderboards |
 | [internal/topk](internal/topk) and [internal/score](internal/score) | Heap selection, sorted shard merging and shared aggregation rules |
@@ -21,6 +22,36 @@ Applications import `github.com/abhijit-dev82/chronorank/pkg/chronorank`. The pu
 | [cmd/benchmarks](cmd/benchmarks) | Executable benchmarks for sizing the minute ranker and raw engine |
 | [internal/benchmarks/redis](internal/benchmarks/redis) | Optional comparison with Redis sorted sets |
 | [docs](docs) | [Architecture diagrams](docs/architecture.md), [engine evaluation](docs/evaluation.md) and [benchmark results](docs/benchmarks.md) |
+
+## Choose the periods and score field
+
+For a Kafka worker ranking flows by packet count, run the following from `examples/flowrank` after setting up the [archive and broker](examples/flowrank/README.md).
+
+```sh
+go run ./cmd/flowrank -mode serve -engine rings -retention 4h \
+  -periods 5m,15m,30m -score-field counters.packets
+```
+
+This creates three UTC-aligned ring levels per active group. A JSON observation with `"counters":{"bytes":1500,"packets":3}` contributes **3** to its flow's score. The HTTP query `window=15m` returns the last 15 completed minutes even between UTC quarter hours. For high-cardinality dashboards, `-engine minute` (the default) uses the same period list to publish trailing boards from shared minute aggregates. [Worker setup, including binary protobuf](examples/flowrank/README.md#select-the-periods-and-score)
+
+Embedded applications can configure the raw engine and field extractor independently.
+
+```go
+engine, err := chronorank.New[int64](chronorank.Config{
+    Retention: 4 * time.Hour,
+    Periods:   []time.Duration{5 * time.Minute, 15 * time.Minute, 30 * time.Minute},
+})
+if err != nil { return err }
+defer engine.Close()
+
+score, err := metric.NewJSONInt64("counters.packets")
+if err != nil { return err }
+packets, err := score(payload)
+if err != nil { return err }
+return engine.Write(chronorank.Event[int64]{At: at, Key: flow, Score: packets})
+```
+
+Import `metric` from `github.com/abhijit-dev82/chronorank/pkg/metric`. Compile the selector once at startup. For generated or dynamic protobuf messages the optional adapter resolves the field against a message descriptor. Both extractors support integer and floating-point rankers. [Runnable JSON example](pkg/metric) · [Protobuf example and presence rules](adapters/protobuf)
 
 ## Grouped 5-minute and 15-minute boards
 
@@ -52,7 +83,7 @@ Integer SUM updates running totals as minutes enter and leave each window. MAX a
 
 ![A four-hour retention horizon with 15-minute, hourly, and four-hour ring levels and their overflow slots](docs/ring-layout.svg)
 
-A write updates the score for its key in one UTC-aligned slot at every configured resolution. The 15-minute slot also records the event timestamp. On flush, the writer detaches changed score maps. The publisher computes Top-K for each changed slot using a bounded heap and atomically exposes the complete generation. Aligned reads return a cached leaderboard. A rolling query with partial edges uses the base slots' raw events to include exactly the contributions inside the requested interval. [Worked rankings, rollover and memory ownership](docs/architecture.md)
+A write updates the score for its key in one UTC-aligned slot at every configured resolution. The finest slot also records the event timestamp. On flush, the writer detaches changed score maps. The publisher computes Top-K for each changed slot using a bounded heap and atomically exposes the complete generation. Aligned reads return a cached leaderboard. A rolling query with partial edges uses the base slots' raw events to include exactly the contributions inside the requested interval. [Worked rankings, rollover and memory ownership](docs/architecture.md)
 
 Go's internal `timeseries` package uses multiple resolutions and documents approximate range totals at partial bucket boundaries. The Go `topk/sliding` package uses a HeavyKeeper sketch for approximate frequency ranking. Chronorank retains per-key totals and timestamped contributions to support exact event inclusion for signed scores and late arrivals. [Go time series](https://pkg.go.dev/golang.org/x/net/internal/timeseries) · [Sliding HeavyKeeper](https://pkg.go.dev/github.com/keilerkonzept/topk/sliding)
 
@@ -156,7 +187,7 @@ Each example worker consumes one Kafka topic and publishes both tenant and regio
 
 For multi-tenant flow dashboards, the sizing note models a four-hour horizon from admitted sample rate and flow churn and includes measured process CPU and memory. [Sizing multi-tenant flow rankings](docs/capacity.md)
 
-- **Memory.** `MaxK` limits each published leaderboard. Mutable maps track every key, and the base ring retains up to 97 intersecting buckets for boundary queries. `MaxEventsPerBucket` defaults to unlimited. A positive limit rejects excess events with `ErrBucketFull`. On a 64-bit system each raw record occupies 32 bytes. At 1,000 events/s, one day of records alone takes about 2.6 GiB, before key bytes, maps, partially filled pages, and views held by readers. Coarse aggregates expire when their entire bucket leaves the horizon.
+- **Memory.** `MaxK` limits each published leaderboard. Mutable maps track every key. With the default 24h horizon and 15m base period, up to 97 intersecting base buckets are retained for boundary queries. `MaxEventsPerBucket` defaults to unlimited. A positive limit rejects excess events with `ErrBucketFull`. On a 64-bit system each raw record occupies 32 bytes. At 1,000 events/s, one day of records alone takes about 2.6 GiB, before key bytes, maps, partially filled pages, and views held by readers. Coarse aggregates expire when their entire bucket leaves the horizon.
 - **Freshness and recovery.** Compare `AsOf()` with wall time to measure publication lag. Periodic ticks can coalesce when ranking is busy. A service that needs restart recovery can rebuild the retained interval from a durable event log. Retrying an accepted `Sum` event counts it again. For a partial batch failure, the returned count identifies the first unaccepted event.
 - **Numeric precision.** Scores may be `int64`, `float64`, or named types based on either. Inputs must be finite. Sums use Go arithmetic, including `int64` wraparound, floating-point overflow, and rounding that can differ when partial sums are grouped. Integer scores in a known range suit rankings that require reproducible totals.
 - **Sharding.** Route every event for a key to one owner. Query all shards with the same mode and at least K local results where available. Pin each shard's view and choose an entire query interval retained by every shard. A full 24-hour scatter-gather requires the same `AsOf` across shards. Coordinate input offsets and publish against a shared logical clock when the result must reflect a consistent cut of late-arriving data. `MergeTopK(shards, k)` uses O(S + K log(S+1)) work for S shards. If a key's sum is split across shards, it can miss every local Top-K and still win globally. [Druid's discussion of local TopN aliasing](https://druid.apache.org/docs/latest/querying/topnquery/#aliasing)

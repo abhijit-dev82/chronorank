@@ -268,6 +268,71 @@ func TestConfigurableRawRetention(t *testing.T) {
 	}
 }
 
+func TestConfiguredRingPeriods(t *testing.T) {
+	const five = 5 * time.Minute
+	now := time.Date(2026, 4, 1, 12, 7, 0, 0, time.UTC)
+	periods := []time.Duration{five, 15 * time.Minute, 30 * time.Minute}
+	e := openEngine[int64](t, newTestClock(now), Config{
+		Retention: time.Hour, Periods: periods, MaxEventsPerBucket: 2,
+	})
+	periods[0] = time.Second // The caller can reuse this slice after construction.
+	cutoff := now.Add(-time.Hour)
+	writeAll(t, e,
+		Event[int64]{At: now.Add(-time.Minute), Key: "a", Score: 8},
+		Event[int64]{At: cutoff, Key: "a", Score: 4}, // late, same base slot as the newest
+		Event[int64]{At: now.Add(-five), Key: "b", Score: 9},
+		Event[int64]{At: now.Add(-time.Minute), Key: "a", Score: 2},
+		Event[int64]{At: now.Add(-20 * time.Minute), Key: "b", Score: 7},
+	)
+	if err := e.Write(Event[int64]{At: now, Key: "b", Score: 999}); !errors.Is(err, ErrBucketFull) {
+		t.Fatalf("cap on 5m base bucket: %v", err)
+	}
+	mustFlush(t, e)
+	for _, tc := range []struct {
+		at   time.Time
+		p    time.Duration
+		want []RankEntry[int64]
+	}{
+		{now, five, []RankEntry[int64]{{"a", 10}}},
+		{now, 15 * time.Minute, []RankEntry[int64]{{"a", 10}, {"b", 9}}},
+		{now.Add(-20 * time.Minute), 30 * time.Minute, []RankEntry[int64]{{"b", 7}}},
+	} {
+		got, err := e.Aligned(tc.at, tc.p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkRank(t, got, tc.want...)
+	}
+	if _, err := e.Aligned(now, time.Hour); !errors.Is(err, ErrPeriod) {
+		t.Fatalf("unconfigured aligned period: %v", err)
+	}
+	got, err := e.Rolling(now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRank(t, got, RankEntry[int64]{"b", 16}, RankEntry[int64]{"a", 14})
+}
+
+func TestRejectInvalidRingPeriods(t *testing.T) {
+	for _, cfg := range []Config{
+		{Periods: []time.Duration{0}},
+		{Periods: []time.Duration{-time.Minute}},
+		{Periods: []time.Duration{time.Second}},
+		{Periods: []time.Duration{time.Minute, time.Minute}},
+		{Periods: []time.Duration{time.Hour, time.Minute}},
+		{Retention: time.Hour, Periods: []time.Duration{2 * time.Hour}},
+		{Retention: time.Minute + 1, Periods: []time.Duration{time.Minute}},
+		{Retention: Horizon + time.Minute, Periods: []time.Duration{time.Minute}},
+	} {
+		if e, err := New[int64](cfg); !errors.Is(err, ErrPeriod) {
+			if e != nil {
+				e.Close()
+			}
+			t.Fatalf("config %+v: got %v, want ErrPeriod", cfg, err)
+		}
+	}
+}
+
 func TestPreEpochPartialFiveMinutes(t *testing.T) {
 	end := time.Unix(-10, 123).UTC()
 	start := end.Add(-5 * time.Minute)
@@ -493,23 +558,24 @@ func TestConcurrentReadersWritersAndClose(t *testing.T) {
 // The clock advances through several ring wraps, with a deterministic mix of
 // negative scores, tied keys, late writes, and queries of arbitrary widths.
 func TestRollingAgainstEventLog(t *testing.T) {
-	for _, useMax := range []bool{false, true} {
-		t.Run(fmt.Sprintf("max=%t", useMax), func(t *testing.T) {
+	for _, cfg := range []Config{
+		{Retention: Horizon, MaxK: 5},
+		{Retention: Horizon, Mode: Max, MaxK: 5},
+		{Retention: 34 * time.Minute, Periods: []time.Duration{5 * time.Minute, 15 * time.Minute, 30 * time.Minute}, MaxK: 5},
+		{Retention: 27 * time.Minute, Periods: []time.Duration{3 * time.Minute, 7 * time.Minute}, Mode: Max, MaxK: 5},
+	} {
+		t.Run(fmt.Sprintf("retention=%s/mode=%d", cfg.Retention, cfg.Mode), func(t *testing.T) {
 			rng := rand.New(rand.NewSource(991))
 			now := time.Unix(-14*3600, 79).UTC()
 			clock := newTestClock(now)
-			cfg := Config{MaxK: 5}
-			if useMax {
-				cfg.Mode = Max
-			}
 			e := openEngine[int64](t, clock, cfg)
 			var events []Event[int64]
 			for step := 0; step < 24; step++ {
-				now = now.Add(4*time.Hour + time.Duration(rng.Intn(5000)))
+				now = now.Add(cfg.Retention/6 + time.Duration(rng.Intn(5000)))
 				clock.set(now)
 				var batch []Event[int64]
 				for i := 0; i < 45; i++ {
-					at := now.Add(-time.Duration(rng.Int63n(int64(24 * time.Hour))))
+					at := now.Add(-time.Duration(rng.Int63n(int64(cfg.Retention))))
 					ev := Event[int64]{At: at, Key: fmt.Sprintf("k%02d", rng.Intn(12)), Score: int64(rng.Intn(39) - 19)}
 					batch = append(batch, ev)
 				}
@@ -517,10 +583,10 @@ func TestRollingAgainstEventLog(t *testing.T) {
 				events = append(events, batch...)
 				mustFlush(t, e)
 				for i := 0; i < 12; i++ {
-					width := time.Duration(rng.Int63n(int64(24*time.Hour))) + 1
-					offset := time.Duration(rng.Int63n(int64(24*time.Hour-width) + 1))
+					width := time.Duration(rng.Int63n(int64(cfg.Retention))) + 1
+					offset := time.Duration(rng.Int63n(int64(cfg.Retention-width) + 1))
 					if i == 0 {
-						width, offset = 24*time.Hour, 0
+						width, offset = cfg.Retention, 0
 					}
 					end := now.Add(-offset)
 					start := end.Add(-width)
@@ -529,7 +595,7 @@ func TestRollingAgainstEventLog(t *testing.T) {
 						if ev.At.Before(start) || !ev.At.Before(end) {
 							continue
 						}
-						if useMax {
+						if cfg.Mode == Max {
 							if prev, ok := scores[ev.Key]; !ok || ev.Score > prev {
 								scores[ev.Key] = ev.Score
 							}

@@ -1,0 +1,176 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/segmentio/kafka-go"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/descriptorpb"
+)
+
+// A descriptor for ../../metric.proto, built here so the suite can run
+// without protoc or pre-generated code. The wire fixtures below follow it.
+func metricDescriptorFile(t *testing.T) string {
+	t.Helper()
+	field := func(name string, number int32, kind descriptorpb.FieldDescriptorProto_Type) *descriptorpb.FieldDescriptorProto {
+		return &descriptorpb.FieldDescriptorProto{
+			Name: proto.String(name), Number: proto.Int32(number),
+			Type: kind.Enum(), Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
+		}
+	}
+	counters := field("counters", 1, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE)
+	counters.TypeName = proto.String(".telemetry.Counters")
+	set := &descriptorpb.FileDescriptorSet{File: []*descriptorpb.FileDescriptorProto{{
+		Name: proto.String("metric.proto"), Package: proto.String("telemetry"), Syntax: proto.String("proto2"),
+		MessageType: []*descriptorpb.DescriptorProto{
+			{Name: proto.String("Metric"), Field: []*descriptorpb.FieldDescriptorProto{counters}},
+			{Name: proto.String("Counters"), Field: []*descriptorpb.FieldDescriptorProto{
+				field("bytes", 1, descriptorpb.FieldDescriptorProto_TYPE_UINT64),
+				field("packets", 2, descriptorpb.FieldDescriptorProto_TYPE_UINT64),
+			}},
+		},
+	}}}
+	body, err := proto.Marshal(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "metric.pb")
+	if err := os.WriteFile(path, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestProtobufKafkaScore(t *testing.T) {
+	desc := metricDescriptorFile(t)
+	headers := []kafka.Header{
+		{Key: "at", Value: []byte("2026-01-02T12:03:04.123456789Z")},
+		{Key: "tenant", Value: []byte("east")}, {Key: "flow", Value: []byte("f1")},
+		{Key: "trace", Value: []byte("other metadata")},
+	}
+	// Metric{counters: {bytes: 80, packets: 7}}.
+	wire := []byte{0x0a, 4, 0x08, 80, 0x10, 7}
+	s, err := decodeSample("protobuf", kafka.Message{Headers: headers, Value: wire})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Tenant != "east" || s.Flow != "f1" || !s.At.Equal(time.Date(2026, 1, 2, 12, 3, 4, 123456789, time.UTC)) || !bytes.Equal(s.payload, wire) {
+		t.Fatalf("decoded sample = %+v", s)
+	}
+	for path, want := range map[string]int64{"counters.bytes": 80, "counters.packets": 7} {
+		projection, err := newProjection("protobuf", path, desc, "telemetry.Metric")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := projection.score(s); err != nil || got != want {
+			t.Fatalf("score(%s) = %d, %v", path, got, err)
+		}
+	}
+	packets, err := newProjection("protobuf", "counters.packets", desc, "telemetry.Metric")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.payload = []byte{0x0a, 2, 0x10, 0}
+	if got, err := packets.score(s); err != nil || got != 0 {
+		t.Errorf("explicit zero = %d, %v", got, err)
+	}
+	for _, raw := range [][]byte{{0x0a, 2, 0x08, 80}, {}, {0x80}} {
+		s.payload = raw
+		if _, err := packets.score(s); err == nil {
+			t.Errorf("accepted missing score or malformed wire %x", raw)
+		}
+	}
+	s.format, s.payload = "json", wire
+	if _, err := packets.score(s); err == nil {
+		t.Error("accepted archived row with a different wire format")
+	}
+	for i := 0; i < 3; i++ {
+		missing := append(slices.Clone(headers[:i]), headers[i+1:]...)
+		duplicate := append(slices.Clone(headers), headers[i])
+		for _, invalid := range [][]kafka.Header{missing, duplicate} {
+			if _, err := decodeSample("protobuf", kafka.Message{Headers: invalid, Value: wire}); err == nil {
+				t.Errorf("accepted bad %s headers: %+v", headers[i].Key, invalid)
+			}
+		}
+	}
+	headers[0].Value = []byte("1234")
+	if _, err := decodeSample("protobuf", kafka.Message{Headers: headers, Value: wire}); err == nil {
+		t.Error("accepted non-RFC3339 event time")
+	}
+}
+
+func TestJSONKafkaScore(t *testing.T) {
+	projection, err := newProjection("json", "counters.delta", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := decodeSample("json", kafka.Message{Value: []byte(`{"at":"2026-01-02T12:03:04Z","tenant":"east","flow":"f1","counters":{"delta":-7}}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := projection.score(s); err != nil || got != -7 {
+		t.Fatalf("nested signed score = %d, %v", got, err)
+	}
+	s.payload = []byte(`{"counters":{}}`)
+	if _, err := projection.score(s); err == nil {
+		t.Error("accepted missing nested score")
+	}
+	defaultBytes, err := newProjection("json", "bytes", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.payload = []byte(`{"bytes":-2}`)
+	if _, err := defaultBytes.score(s); err == nil {
+		t.Error("accepted negative legacy byte count")
+	}
+}
+
+func TestProjectionSetupErrors(t *testing.T) {
+	desc := metricDescriptorFile(t)
+	malformed := filepath.Join(t.TempDir(), "invalid.pb")
+	if err := os.WriteFile(malformed, []byte{0xff}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ format, field, descriptor, message string }{
+		{"csv", "bytes", "", ""},
+		{"json", "bytes", desc, ""},
+		{"protobuf", "counters.bytes", "", "telemetry.Metric"},
+		{"protobuf", "counters.bytes", desc, ""},
+		{"protobuf", "counters.bytes", malformed, "telemetry.Metric"},
+		{"protobuf", "counters.bytes", desc, "telemetry.Unknown"},
+		{"protobuf", "counters.bytes", desc, "telemetry.Metric.counters"},
+		{"protobuf", "counters.missing", desc, "telemetry.Metric"},
+	} {
+		if _, err := newProjection(tc.format, tc.field, tc.descriptor, tc.message); err == nil {
+			t.Errorf("accepted invalid projection %+v", tc)
+		}
+	}
+}
+
+func TestParseServicePeriods(t *testing.T) {
+	got, err := parsePeriods("5m, 15m,30m")
+	want := []time.Duration{5 * time.Minute, 15 * time.Minute, 30 * time.Minute}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("periods = %v, %v", got, err)
+	}
+	for _, list := range []string{"", "5m,", "10s", "-5m", "30m,5m", "5m,5m", "0m", "abc"} {
+		if _, err := parsePeriods(list); err == nil {
+			t.Errorf("accepted invalid periods %q", list)
+		}
+	}
+}
+
+func TestTombstoneIsDistinctFromEmptyProtobufMessage(t *testing.T) {
+	headers := []kafka.Header{{Key: "at", Value: []byte("2026-12-05T10:02:00Z")}, {Key: "tenant", Value: []byte("blue")}, {Key: "flow", Value: []byte("a")}}
+	if _, err := decodeSample("protobuf", kafka.Message{Headers: headers}); err == nil {
+		t.Fatal("accepted a tombstone")
+	}
+	if _, err := decodeSample("protobuf", kafka.Message{Headers: headers, Value: []byte{}}); err != nil {
+		t.Fatal(err)
+	}
+}

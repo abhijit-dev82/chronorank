@@ -64,11 +64,10 @@ type regionalQuery struct {
 }
 
 type result struct {
-	Region  string                        `json:"region"`
-	Window  string                        `json:"window"`
-	Tenant  string                        `json:"tenant,omitempty"`
-	AsOf    time.Time                     `json:"as_of"`
-	Entries []chronorank.RankEntry[int64] `json:"entries"`
+	Region string `json:"region"`
+	Window string `json:"window"`
+	Tenant string `json:"tenant,omitempty"`
+	rankapi.Board
 }
 
 func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -115,7 +114,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	q := regionalQuery{region: region, window: params.Get("window"), tenant: params.Get("tenant"), end: end, k: k}
 	ctx, cancel := context.WithTimeout(r.Context(), g.timeout)
 	defer cancel()
-	entries, err := g.gather(ctx, workers, q)
+	board, err := g.gather(ctx, workers, q)
 	if err != nil {
 		status := http.StatusServiceUnavailable
 		var failure *workerError
@@ -129,7 +128,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(result{q.region, q.window, q.tenant, q.end, entries})
+	_ = json.NewEncoder(w).Encode(result{Region: q.region, Window: q.window, Tenant: q.tenant, Board: *board})
 }
 
 func replyError(w http.ResponseWriter, status int, message string) {
@@ -147,7 +146,7 @@ func (e *workerError) Error() string { return e.text }
 
 // An error from any worker cancels outstanding requests. The gateway does
 // not emit a response body until every contribution has been validated.
-func (g *gateway) gather(ctx context.Context, workers []string, q regionalQuery) ([]chronorank.RankEntry[int64], error) {
+func (g *gateway) gather(ctx context.Context, workers []string, q regionalQuery) (*rankapi.Board, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	params := url.Values{"window": {q.window}, "end": {q.end.Format(time.RFC3339)}, "k": {strconv.Itoa(q.k)}}
@@ -155,7 +154,7 @@ func (g *gateway) gather(ctx context.Context, workers []string, q regionalQuery)
 		params.Set("tenant", q.tenant)
 	}
 	suffix := "/internal/top?" + params.Encode()
-	shards := make([][]chronorank.RankEntry[int64], len(workers))
+	boards := make([]*rankapi.Board, len(workers))
 	var totalBytes atomic.Int64
 	var next atomic.Int64
 	var wg sync.WaitGroup
@@ -181,7 +180,7 @@ func (g *gateway) gather(ctx context.Context, workers []string, q regionalQuery)
 					once.Do(func() { firstErr = err; cancel() })
 					return
 				}
-				shards[index] = board
+				boards[index] = board
 			}
 		}()
 	}
@@ -195,8 +194,14 @@ func (g *gateway) gather(ctx context.Context, workers []string, q regionalQuery)
 	// MergeTopK requires exclusive ownership of every key. Check all visible
 	// entries, including those that would be dropped by the final limit.
 	seen := make(map[string]struct{})
-	for _, shard := range shards {
-		for _, entry := range shard {
+	shards := make([][]chronorank.RankEntry[int64], len(boards))
+	metricID := boards[0].MetricID // Routes require at least one worker per region.
+	for i, board := range boards {
+		if board.MetricID != metricID {
+			return nil, &workerError{http.StatusBadGateway, "workers rank different metrics"}
+		}
+		shards[i] = board.Entries
+		for _, entry := range board.Entries {
 			if _, duplicate := seen[entry.Key]; duplicate {
 				return nil, &workerError{http.StatusBadGateway, "duplicate key in worker results"}
 			}
@@ -207,10 +212,10 @@ func (g *gateway) gather(ctx context.Context, workers []string, q regionalQuery)
 	if best == nil {
 		best = []chronorank.RankEntry[int64]{}
 	}
-	return best, ctx.Err()
+	return &rankapi.Board{MetricID: metricID, AsOf: q.end, Entries: best}, ctx.Err()
 }
 
-func (g *gateway) fetch(ctx context.Context, endpoint string, q regionalQuery, totalBytes *atomic.Int64) ([]chronorank.RankEntry[int64], error) {
+func (g *gateway) fetch(ctx context.Context, endpoint string, q regionalQuery, totalBytes *atomic.Int64) (*rankapi.Board, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
@@ -253,14 +258,22 @@ func (g *gateway) fetch(ctx context.Context, endpoint string, q regionalQuery, t
 	// Pointer fields distinguish missing/null fields from legitimate empty
 	// keys, zero scores and the timestamp of the Go zero time.
 	var board struct {
-		AsOf    *time.Time `json:"as_of"`
-		Entries []struct {
+		MetricID *string    `json:"metric_id"`
+		AsOf     *time.Time `json:"as_of"`
+		Entries  []struct {
 			Key   *string `json:"Key"`
 			Score *int64  `json:"Score"`
 		} `json:"entries"`
 	}
+	// Only absence is the legacy bytes projection. An explicit null or
+	// empty identity is invalid, even if every entry list happens to be empty.
+	legacyID := rankapi.LegacyMetricID
+	board.MetricID = &legacyID
 	if err := json.Unmarshal(body, &board); err != nil || board.AsOf == nil || board.Entries == nil || len(board.Entries) > q.k {
 		return nil, &workerError{http.StatusBadGateway, "invalid worker leaderboard"}
+	}
+	if board.MetricID == nil || strings.TrimSpace(*board.MetricID) == "" {
+		return nil, &workerError{http.StatusBadGateway, "invalid worker metric_id"}
 	}
 	if !board.AsOf.Equal(q.end) {
 		return nil, &workerError{http.StatusBadGateway, "worker returned a different publication time"}
@@ -278,5 +291,5 @@ func (g *gateway) fetch(ctx context.Context, endpoint string, q regionalQuery, t
 			}
 		}
 	}
-	return entries, nil
+	return &rankapi.Board{MetricID: *board.MetricID, AsOf: *board.AsOf, Entries: entries}, nil
 }

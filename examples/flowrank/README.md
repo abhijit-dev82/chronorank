@@ -1,6 +1,6 @@
 # Recover a flow leaderboard from PostgreSQL and Kafka
 
-This executable archives normalized flow samples in PostgreSQL and serves tenant and region-wide leaderboards over windows ending at the latest completed UTC minute. The default windows are 5m, 15m, 1h and 4h. The worker returns HTTP 503 during its initial database load and Kafka catch-up. This example has its own Go module for the PostgreSQL and Kafka clients. The ranking library uses the Go standard library.
+This executable archives normalized flow samples in PostgreSQL and serves tenant and region-wide leaderboards over windows ending at the latest completed UTC minute. The default windows are 5m, 15m, 1h and 4h. The worker returns HTTP 503 during its initial database load and Kafka catch-up. This example has its own Go module for the PostgreSQL/Kafka clients and protobuf runtime. The ranking library uses the Go standard library.
 
 ## Run locally
 
@@ -31,6 +31,46 @@ curl -fsS 'http://127.0.0.1:8080/top?tenant=blue&window=5m'
 ```
 
 The HTTP response includes the exclusive window end and ranked entries. Periodic publication runs once per minute. Once published, the sample above contributes 1,500,000 bytes. Restart `serve` while `archive` continues and repeat the query within that window. Use `docker compose down` when finished.
+
+## Select the periods and score
+
+Configure the worker when starting `serve`. For example, to sum packet counts per flow over a four-hour history:
+
+```sh
+go run ./cmd/flowrank -mode serve -engine rings -retention 4h \
+  -periods 5m,15m,30m -score-field counters.packets
+```
+
+A JSON record can supply several candidate scores.
+
+```json
+{"at":"2026-12-05T10:02:00Z","tenant":"blue","flow":"uplink-a","counters":{"bytes":1500,"packets":3}}
+```
+
+Here `counters.packets` contributes 3. Choosing `counters.bytes` contributes 1500. Use a timestamp inside the current retention window when sending a test record.
+
+| Setting | Behavior |
+| --- | --- |
+| `-periods` | A strictly increasing comma-separated list of positive whole minutes, each within retention. Only listed widths are queryable. Include `4h` explicitly if you want a 4h board as well. Omitting the flag selects 5m, 15m and 1h where they fit, plus the retention width. |
+| `-engine minute` (default) | Maintains one-minute aggregates across groups and publishes the configured trailing boards each minute. This is the backend covered by the [four-hour capacity measurements](../../docs/benchmarks.md). |
+| `-engine rings` | Uses the listed widths as physical rings in each active tenant and the regional group. The first period holds events. A 4h horizon with 5m, 15m and 30m levels uses 48, 16 and 8 primary slots per group, plus one overflow slot per level. Closed aligned queries can reuse a published board. Other trailing queries aggregate the covered data. This backend keeps observations in memory and runs a writer and publisher per active group. Retention is limited to 24h. |
+| `-score-field` | A case-sensitive dotted path to the signed or unsigned integer contribution (within int64 range). The worker sums contributions. The default JSON field is `bytes`. A missing field or incompatible value stops ranking before the consumer advances the offset. |
+| `-metric-format` | Set the same format on archive and serve for each topic. The default is `json`. Choose `protobuf` for raw protobuf Kafka values. |
+
+**Binary protobuf.** Use the producer's schema to identify the field. The worker loads a compiled descriptor set once during setup. From this directory, run the following commands in separate terminals after starting PostgreSQL and Kafka and initializing the schema. The topic must carry the matching record format.
+
+```sh
+protoc --include_imports --descriptor_set_out=/tmp/flowrank-metric.pb metric.proto
+go run ./cmd/flowrank -mode archive -topic flow-metrics -metric-format protobuf
+go run ./cmd/flowrank -mode serve -topic flow-metrics -engine rings \
+  -retention 4h -periods 5m,15m,30m -metric-format protobuf \
+  -proto-descriptor /tmp/flowrank-metric.pb -proto-message telemetry.Metric \
+  -score-field counters.packets
+```
+
+Write the serialized `telemetry.Metric` directly as the Kafka value. Supply three separate UTF-8 Kafka headers named `at` (RFC 3339 timestamp), `tenant` and `flow`. The example schema makes the counter optional so the worker can distinguish an omitted score from an explicit zero. Proto3 implicit numeric fields use the protobuf default of zero. Embedded users can also rank floating-point scores. [Example schema](metric.proto) · [Go adapter](../../adapters/protobuf)
+
+**Recovery and upgrades.** Run `-mode init` once against an existing archive before upgrading the archiver and workers. The migration preserves existing rows. New archive rows store the original Kafka value and format with routing metadata and the next offset. A restarted worker can choose another score field if every retained record supplies it. Older archive rows preserve the original byte score only. To switch fields, wait for those rows to leave retention or backfill from a source that has the field. Upgrade the gateway and readers before starting the new archiver or switching scores. Use one compatible producer schema throughout the retained history of a topic. Distribute the same descriptor-set file, selected field and unit to all workers serving a region. The protobuf metric ID includes a SHA-256 digest of that file. Responses carry `metric_id` and the query service rejects conflicting worker selections.
 
 ## Serve regional queries
 
@@ -88,7 +128,7 @@ The capacity figures in the [minute benchmark](../../docs/benchmarks.md) cover t
 
 ## Recovery contract
 
-1. The collector emits one normalized observation per record on one fixed, uncompacted Kafka topic. Its `at` is a stable RFC 3339 event timestamp, `tenant` and `flow` identify the group and key, and `bytes` is the estimated byte contribution. Normalize exporter uptime and sampling weight upstream. The sample contract requires event timestamps at or before the ranker's current UTC clock. The service fails on future timestamps. Use synchronized clocks and cover the full retained horizon in the archive.
+1. The collector emits one normalized observation per record on one fixed, uncompacted Kafka topic. Its `at` is a stable RFC 3339 event timestamp, `tenant` and `flow` identify the group and key, and the configured score field supplies the contribution. Normalize exporter uptime and sampling weight upstream. The sample contract requires event timestamps at or before the ranker's current UTC clock. The service fails on future timestamps. Use synchronized clocks and cover the full retained horizon in the archive.
 2. For each partition, the archiver locks its cursor row and commits the observation and **next offset** in the same SQL transaction. A repeated offset is already archived. The sample primary key is `(topic, partition_id, source_offset)`. Each new partition must initially be readable from zero, or have a previously established, complete database prefix.
 3. At startup, the service reads all partition cursors and the retained observations from one read-only PostgreSQL `REPEATABLE READ` snapshot. It includes the current open minute so the next publication can incorporate it. Concurrent archive commits fall outside that snapshot and are recovered from Kafka.
 4. The service verifies the offsets against the broker's retained range, captures each partition's exclusive end, and starts an explicitly positioned reader at its database cursor. Once all partitions reach their captured ends, it publishes the ranks and enables HTTP reads. Later arrivals use their original event minute. Expired samples advance the cursor without changing the board.
@@ -109,4 +149,4 @@ FLOWRANK_TEST_DSN='postgres://flowrank:flowrank@127.0.0.1:5432/flowrank?sslmode=
 FLOWRANK_TEST_BROKER=127.0.0.1:9092 go test -race -count=1 -run TestPostgresKafkaIntegration ./cmd/flowrank
 ```
 
-The integrated test creates an isolated Kafka topic and archives a record twice. A second archive commit occurs after the database snapshot was acquired. The ranker first obtains that record from Kafka, then restarts and obtains it from PostgreSQL. Both runs must yield the identical expected score. Unit tests cover multiple partitions, a late observation, an open-minute record, duplicate deliveries, expired retention, cursor truncation, and failure before a cursor advance.
+The integrated test creates separate JSON and protobuf Kafka topics and archives a record twice for each. It ranks nested packet counts over a custom 30m ring and selects the byte field on a later rebuild. A second archive commit occurs after the database snapshot was acquired. The ranker first obtains that record from Kafka, then restarts and obtains it from PostgreSQL. Both runs must yield the identical expected score. Unit tests cover multiple partitions, a late observation, an open-minute record, duplicate deliveries, expired retention, cursor truncation, and failure before a cursor advance.

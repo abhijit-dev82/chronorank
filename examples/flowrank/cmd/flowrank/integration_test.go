@@ -3,14 +3,13 @@ package main
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"os"
 	"testing"
 	"time"
 
-	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
 	"github.com/segmentio/kafka-go"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 // FLOWRANK_TEST_DSN and FLOWRANK_TEST_BROKER enable a real PostgreSQL/Kafka
@@ -20,7 +19,7 @@ func TestPostgresKafkaIntegration(t *testing.T) {
 	if dsn == "" || broker == "" {
 		t.Skip("set FLOWRANK_TEST_DSN and FLOWRANK_TEST_BROKER for integration")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
@@ -30,7 +29,25 @@ func TestPostgresKafkaIntegration(t *testing.T) {
 	if _, err = db.ExecContext(ctx, schema); err != nil {
 		t.Fatal(err)
 	}
-	topic := fmt.Sprintf("flowrank-test-%d", time.Now().UnixNano())
+	for _, format := range []string{"json", "protobuf"} {
+		t.Run(format, func(t *testing.T) { checkMetricHandoff(t, ctx, db, broker, format) })
+	}
+}
+
+func checkMetricHandoff(t *testing.T, ctx context.Context, db *sql.DB, broker, format string) {
+	byteField, descriptor, name := "bytes", "", ""
+	if format == "protobuf" {
+		byteField, descriptor, name = "counters.bytes", metricDescriptorFile(t), "telemetry.Metric"
+	}
+	projection := func(field string) scoreProjection {
+		t.Helper()
+		p, err := newProjection(format, field, descriptor, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	topic := fmt.Sprintf("flowrank-test-%s-%d", format, time.Now().UnixNano())
 	k := kafka.Client{Addr: kafka.TCP(broker), Timeout: 10 * time.Second}
 	created, err := k.CreateTopics(ctx, &kafka.CreateTopicsRequest{Topics: []kafka.TopicConfig{{Topic: topic, NumPartitions: 1, ReplicationFactor: 1}}})
 	if err != nil {
@@ -43,19 +60,27 @@ func TestPostgresKafkaIntegration(t *testing.T) {
 	writer := kafka.Writer{Addr: kafka.TCP(broker), Topic: topic, RequiredAcks: kafka.RequireAll, BatchTimeout: time.Millisecond}
 	defer writer.Close()
 	now := time.Now().UTC().Truncate(time.Minute)
-	produce := func(s sample) {
-		b, err := json.Marshal(s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = writer.WriteMessages(ctx, kafka.Message{Value: b}); err != nil {
+	produce := func(m kafka.Message) {
+		t.Helper()
+		if err := writer.WriteMessages(ctx, m); err != nil {
 			t.Fatal(err)
 		}
 	}
-	feed := kafkaFeed{broker, topic}
+	record := func(at time.Time, tenant string, byteCount, packets int64) kafka.Message {
+		if format == "json" {
+			return kafka.Message{Value: flowSample(t, at, tenant, "red", byteCount, packets).payload}
+		}
+		// telemetry.Metric { counters: { bytes: byteCount, packets: packets } }
+		counters := protowire.AppendVarint(protowire.AppendTag(nil, 1, protowire.VarintType), uint64(byteCount))
+		counters = protowire.AppendVarint(protowire.AppendTag(counters, 2, protowire.VarintType), uint64(packets))
+		return kafka.Message{Value: protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), counters), Headers: []kafka.Header{
+			{Key: "at", Value: []byte(at.Format(time.RFC3339Nano))},
+			{Key: "tenant", Value: []byte(tenant)}, {Key: "flow", Value: []byte("red")},
+		}}
+	}
+	feed := kafkaFeed{broker, topic, format}
 	a := postgresArchive{db, topic}
-	s1 := sample{now.Add(-3 * time.Minute), "alpha", "red", 40}
-	produce(s1)
+	produce(record(now.Add(-3*time.Minute), "alpha", 40, 8))
 	b, err := feed.bounds(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -67,10 +92,10 @@ func TestPostgresKafkaIntegration(t *testing.T) {
 	// Consume first record through the real driver and archive it twice.
 	child, done := context.WithCancel(ctx)
 	ch := feed.stream(child, start)
-	d := <-ch
+	d, ok := <-ch
 	done()
-	if d.err != nil {
-		t.Fatal(d.err)
+	if !ok || d.err != nil {
+		t.Fatalf("first Kafka record: channel open=%v, error=%v", ok, d.err)
 	}
 	if err = a.append(ctx, d.msg); err != nil {
 		t.Fatal(err)
@@ -80,29 +105,63 @@ func TestPostgresKafkaIntegration(t *testing.T) {
 	}
 	// Commit another archive row after restore has acquired its snapshot.
 	// It must be visible through the Kafka tail exactly once.
-	s2 := sample{now.Add(-time.Minute), "bravo", "red", 9}
+	s2 := record(now.Add(-time.Minute), "bravo", 9, 14)
 	wrapped := afterSnapshotRow{a, func() error {
 		produce(s2)
-		return a.append(ctx, message{0, 1, s2})
-	}}
-	for _, restorer := range []archive{wrapped, a} {
-		r, err := chronorank.NewMinuteRanker[int64](chronorank.MinuteConfig{})
+		s, err := decodeSample(format, s2)
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
+		return a.append(ctx, message{0, 1, s})
+	}}
+	for _, tc := range []struct {
+		restorer      archive
+		engine, field string
+		alpha, bravo  int64
+	}{
+		{wrapped, "rings", "counters.packets", 8, 14}, // SQL prefix plus live Kafka tail
+		{a, "rings", "counters.packets", 8, 14},       // same result, now entirely from SQL
+		{a, "minute", byteField, 40, 9},               // select a different field on restart
+	} {
+		r := testRanker(t, tc.engine, []time.Duration{5 * time.Minute, 15 * time.Minute, 30 * time.Minute}, func() time.Time { return now })
 		run, stop := context.WithCancel(ctx)
 		wasReady := false
-		err = recoverAndFollow(run, restorer, feed, r, 4*time.Hour, func() time.Time { return now }, nil, func() { wasReady = true; stop() })
+		err = recoverAndFollow(run, tc.restorer, feed, r, 4*time.Hour, projection(tc.field), func() time.Time { return now }, nil, func() { wasReady = true; stop() })
 		if !wasReady {
 			t.Fatalf("never caught up: %v", err)
 		}
-		for group, want := range map[string]int64{"alpha": 40, "bravo": 9, "": 49} {
-			got, err := r.View().Top(group, 5*time.Minute)
+		for group, want := range map[string]int64{"alpha": tc.alpha, "bravo": tc.bravo, "": tc.alpha + tc.bravo} {
+			got, err := r.View().Top(group, 30*time.Minute)
 			if err != nil || got.Len() != 1 || got.At(0).Score != want {
 				t.Fatalf("group %q recovered %+v, err %v; want %d", group, got.Entries(), err, want)
 			}
 		}
 		stop()
+	}
+	if format == "json" {
+		// Recreate a pre-projection archive row with only estimated_bytes.
+		if _, err := db.ExecContext(ctx, `UPDATE flow_samples SET payload=NULL,payload_format=NULL,estimated_bytes=40
+            WHERE topic=$1 AND partition_id=0 AND source_offset=0`, topic); err != nil {
+			t.Fatal(err)
+		}
+		byteScore, packetScore := projection("bytes"), projection("counters.packets")
+		legacySeen := false
+		_, err := a.restore(ctx, now.Add(-time.Hour), func(s sample) error {
+			if s.Tenant != "alpha" {
+				return nil
+			}
+			legacySeen = true
+			if got, err := byteScore.score(s); got != 40 || err != nil {
+				t.Fatalf("legacy bytes = %d, %v", got, err)
+			}
+			if _, err := packetScore.score(s); err == nil {
+				t.Error("legacy row supplied a missing packets score")
+			}
+			return nil
+		})
+		if !legacySeen || err != nil {
+			t.Fatalf("legacy restore: seen=%v error=%v", legacySeen, err)
+		}
 	}
 }
 

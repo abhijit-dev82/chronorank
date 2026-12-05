@@ -1,10 +1,10 @@
 # How ChronoRank ranks events
 
-ChronoRank has two entry points. Use `Engine` for aligned leaderboards and rolling queries whose endpoints can fall anywhere within a minute. Use `MinuteRanker` to serve frequently requested windows such as the last 5 or 15 completed minutes across many tenants. The regional query service uses `MinuteRanker`.
+ChronoRank has two entry points. Use `Engine` for aligned leaderboards and rolling queries whose endpoints can fall anywhere within a minute. Use `MinuteRanker` to serve frequently requested windows such as the last 5 or 15 completed minutes across many tenants. The query gateway reads minute-aligned windows from either worker backend.
 
 ## From a raw event to an aligned leaderboard
 
-Suppose an engine retains four hours and uses `SUM`. At 10:07 UTC, key `red` contributes 6. One writer adds 6 directly to the key's score in **each** of three UTC buckets. Each level can therefore publish its own exact ranking, even when many small contributions add up to a winner across the longer bucket.
+Suppose an engine retains four hours and uses `SUM` with its default ring periods. At 10:07 UTC, key `red` contributes 6. One writer adds 6 directly to the key's score in **each** of three UTC buckets. Each level can therefore publish its own exact ranking, even when many small contributions add up to a winner across the longer bucket.
 
 ```mermaid
 flowchart TD
@@ -30,7 +30,22 @@ Each level has a fixed array of primary slots and one overflow slot. For period 
 | 4 hours | 16 | 4 | — | 1 × 4h | 3 |
 | 24 hours (default) | 96 | 24 | 4 | 1 × 24h | 4 |
 
-Other retention settings use whole 15-minute increments up to 24 hours. Each distinct period that fits has `ceil(retention / period)` primary slots. If the full-retention period already has a level, the engine uses that level once.
+Each period has `ceil(retention / period)` primary slots. With default periods, choose retention in 15-minute increments up to 24 hours. At construction, applications can choose the exact levels to maintain with `Config.Periods`. For example, this configuration retains four hours and precomputes three aligned boards.
+
+```go
+cfg := chronorank.Config{
+    Retention: 4 * time.Hour,
+    Periods:   []time.Duration{5 * time.Minute, 15 * time.Minute, 30 * time.Minute},
+}
+```
+
+| Configured period | Primary slots | Bucket receiving an event at 10:17 UTC |
+| --- | ---: | --- |
+| 5m | 48 | 10:15–10:20, including the raw event |
+| 15m | 16 | 10:15–10:30 |
+| 30m | 8 | 10:00–10:30 |
+
+The list must be strictly increasing in positive whole minutes, with each period at most the retention. Custom retention can be any whole number of minutes from 1 through 1,440. The first period determines where timestamped events are stored and where the per-bucket event limit applies. Each additional period costs one score update per write and one extra level of storage. In this example, `Aligned(at, 30*time.Minute)` loads a precomputed result, while `Rolling(end, 4*time.Hour)` can still cover the entire retained interval.
 
 **Who owns the data?** Only the writer mutates the slot's score map. At a flush it copies dirty maps and seals the visible length of each base bucket's event log. The publisher can then scan each changed map while the writer accepts more events. For a slot with M distinct keys, a bounded min-heap selects K winners in O(M log(K+1)) time. The publisher orders those winners by descending score, then ascending key for ties. A reader loads one immutable generation with one atomic pointer read. Aligned lookup is O(1) and allocates nothing. Base bucket views also retain complete scores and event logs for rolling queries.
 
@@ -50,7 +65,9 @@ The rolling reader merges scores for **every key** in complete base buckets, add
 
 ## How the regional service serves 5-minute and 15-minute rankings
 
-A regional worker uses a sparse table indexed by UTC minute. Each minute contains scores by group and key. In the flow example a sample updates its tenant group and a region-wide group for its shard. For integer `SUM`, publishing the next minute adds entering minute totals and subtracts expiring totals for each configured width. Late writes to retained minutes are incorporated at publication. `MAX` and floating-point `SUM` rebuild from the retained minute aggregates. One atomic swap exposes all group and window rankings for the same exclusive end time. [Minute aggregation](../internal/minute) · [Flow worker](../examples/flowrank)
+The default worker backend uses a sparse table indexed by UTC minute. Each minute contains scores by group and key. In the flow example a sample updates its tenant group and a region-wide group for its shard. For integer `SUM`, publishing the next minute adds entering minute totals and subtracts expiring totals for each configured width. Late writes to retained minutes are incorporated at publication. `MAX` and floating-point `SUM` rebuild from the retained minute aggregates. One atomic swap exposes all group and window rankings for the same exclusive end time. [Minute aggregation](../internal/minute) · [Flow worker](../examples/flowrank)
+
+With `-engine rings`, the worker maintains the configured physical ring hierarchy for each active tenant and a separate hierarchy for regional totals. The service assigns each event to its UTC minute because the HTTP contract accepts whole-minute endpoints. Publication flushes every group at the same logical minute and swaps one pointer to the set of pinned views. A window matching an aligned bucket returns its cached board. Other windows merge complete base buckets and clip the edges at read time. After a group's final event falls outside retention, publication releases its engine and goroutines. This backend retains event records and runs a writer and publisher per active group. [Worker implementation](../examples/flowrank/cmd/flowrank/boards.go)
 
 ```mermaid
 flowchart TD
@@ -62,4 +79,4 @@ flowchart TD
     M --> R["One regional Top-K"]
 ```
 
-At 10:32:40 the gateway requests the completed window **[10:17, 10:32)** from each worker in the selected region. Supplying a tenant selects that tenant's group on each worker. Workers answer from published boards without scanning the minute table. The gateway requires every worker to return the pinned minute and returns an error if one cannot serve it. Exact merging requires every contribution to a given ranked key in that region to reach the same worker, including contributions from different tenants when querying region-wide totals. [Regional query gateway](../cmd/rankquery)
+At 10:32:40 the gateway requests the completed window **[10:17, 10:32)** from each worker in the selected region. Supplying a tenant selects that tenant's group on each worker. The default backend answers from precomputed boards. The gateway requires every worker to return the pinned minute and returns an error if one cannot serve it. Exact merging requires every contribution to a given ranked key in that region to reach the same worker, including contributions from different tenants when querying region-wide totals. [Regional query gateway](../cmd/rankquery)

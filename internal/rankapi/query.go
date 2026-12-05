@@ -13,10 +13,15 @@ import (
 // MaxK is the number of entries each example worker retains per leaderboard.
 const MaxK = 100
 
+// LegacyMetricID identifies the score used by workers predating configurable
+// projections. Their responses omit the metric_id field.
+const LegacyMetricID = "json:bytes"
+
 // Board contains one worker's Top-K over a window ending at AsOf (exclusive).
 type Board struct {
-	AsOf    time.Time                     `json:"as_of"`
-	Entries []chronorank.RankEntry[int64] `json:"entries"`
+	MetricID string                        `json:"metric_id"`
+	AsOf     time.Time                     `json:"as_of"`
+	Entries  []chronorank.RankEntry[int64] `json:"entries"`
 }
 
 // ParseWindowK requires one positive whole-minute window and defaults k to 10.

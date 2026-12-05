@@ -16,3 +16,9 @@ CREATE TABLE IF NOT EXISTS flow_samples (
     FOREIGN KEY (topic, partition_id) REFERENCES flow_archive_cursors (topic, partition_id)
 );
 CREATE INDEX IF NOT EXISTS flow_samples_topic_time ON flow_samples (topic, at_ns);
+
+-- Rows archived before metric selection used only estimated_bytes. Keep
+-- them replayable while retaining the original payload for all new records.
+ALTER TABLE flow_samples ADD COLUMN IF NOT EXISTS payload bytea;
+ALTER TABLE flow_samples ADD COLUMN IF NOT EXISTS payload_format text;
+ALTER TABLE flow_samples ALTER COLUMN estimated_bytes DROP NOT NULL;

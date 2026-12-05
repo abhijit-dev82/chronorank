@@ -23,11 +23,12 @@ var pinnedEnd = time.Date(2026, 4, 1, 12, 7, 0, 0, time.UTC)
 type row = chronorank.RankEntry[int64]
 
 type topResponse struct {
-	Region  string    `json:"region"`
-	Window  string    `json:"window"`
-	Tenant  string    `json:"tenant"`
-	AsOf    time.Time `json:"as_of"`
-	Entries []row     `json:"entries"`
+	Region   string    `json:"region"`
+	Window   string    `json:"window"`
+	Tenant   string    `json:"tenant"`
+	AsOf     time.Time `json:"as_of"`
+	MetricID string    `json:"metric_id"`
+	Entries  []row     `json:"entries"`
 }
 
 func worker(t *testing.T, serve http.HandlerFunc) string {
@@ -136,7 +137,7 @@ func TestRegionFanoutPinsEndFiltersTenantAndMergesTopK(t *testing.T) {
 		if err := json.Unmarshal(body, &got); err != nil {
 			t.Fatal(err)
 		}
-		if got.Region != "east" || got.Window != "15m" || got.Tenant != tc.tenant || !got.AsOf.Equal(pinnedEnd) || !reflect.DeepEqual(got.Entries, tc.want) {
+		if got.Region != "east" || got.Window != "15m" || got.Tenant != tc.tenant || got.MetricID != "json:bytes" || !got.AsOf.Equal(pinnedEnd) || !reflect.DeepEqual(got.Entries, tc.want) {
 			t.Errorf("query %q: got %s, want entries %v at %s", tc.tenant, body, tc.want, pinnedEnd)
 		}
 	}
@@ -147,6 +148,43 @@ func TestRegionFanoutPinsEndFiltersTenantAndMergesTopK(t *testing.T) {
 	}
 	if otherCalls.Load() != 0 {
 		t.Error("query crossed region boundary")
+	}
+}
+
+func TestWorkerMetricAgreement(t *testing.T) {
+	// Every shard must identify the same score even for groups with no keys.
+	metricWorker := func(t *testing.T, metricJSON string) string {
+		t.Helper()
+		return worker(t, func(w http.ResponseWriter, _ *http.Request) {
+			response := map[string]any{"as_of": pinnedEnd, "entries": []row{}}
+			if metricJSON != "" {
+				response["metric_id"] = json.RawMessage(metricJSON)
+			}
+			_ = json.NewEncoder(w).Encode(response)
+		})
+	}
+	for _, tc := range []struct {
+		name, first, second, wantMetric string
+		status                          int
+	}{
+		{"legacy plus bytes", "", `"json:bytes"`, "json:bytes", 200},
+		{"protobuf", `"protobuf:sample.Flow:packets"`, `"protobuf:sample.Flow:packets"`, "protobuf:sample.Flow:packets", 200},
+		{"legacy plus packets", "", `"json:packets"`, "", 502},
+		{"different fields", `"json:packets"`, `"json:bytes"`, "", 502},
+		{"explicit null", "", "null", "", 502},
+		{"explicit empty", "", `""`, "", 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workers := []string{metricWorker(t, tc.first), metricWorker(t, tc.second)}
+			s := serveGateway(t, map[string][]string{"east": workers}, 3*time.Second)
+			body := checkHTTP(t, s, http.MethodGet, "/v1/top?region=east&window=5m", tc.status)
+			if tc.status == http.StatusOK {
+				var got topResponse
+				if err := json.Unmarshal(body, &got); err != nil || got.MetricID != tc.wantMetric {
+					t.Errorf("response = %s, want metric_id %q", body, tc.wantMetric)
+				}
+			}
+		})
 	}
 }
 

@@ -37,13 +37,21 @@ var (
 // Config configures one engine. Its zero value selects Sum, K=100, a
 // 100-millisecond flush interval, unlimited events per bucket and time.Now.
 type Config struct {
-	// Retention selects the raw-event horizon, a multiple of 15 minutes up to
-	// 24 hours. Zero uses Horizon. Use MinuteConfig for minute-only aggregates.
-	Retention     time.Duration
+	// Retention selects the raw-event horizon, in whole minutes up to Horizon.
+	// Zero uses Horizon. The default ring layout requires a multiple of 15m.
+	Retention time.Duration
+	// Periods selects the UTC-aligned ring widths, smallest first. Supply
+	// strictly increasing whole minutes up to Retention, for example 5m, 15m,
+	// 30m. The smallest ring also stores events for exact rolling queries.
+	// An empty list uses 15m, 1h, 6h (where they fit), and Retention.
+	Periods       []time.Duration
 	Mode          Mode
 	MaxK          int
 	FlushInterval time.Duration
-	// MaxEventsPerBucket bounds accepted events in each UTC 15-minute bucket.
+	// ManualFlush publishes on Flush and Close only. This lets a service
+	// coordinate several engines at the same event-time boundary.
+	ManualFlush bool
+	// MaxEventsPerBucket bounds accepted events in each smallest-period bucket.
 	// An excess event returns ErrBucketFull before updating any resolution.
 	MaxEventsPerBucket int
 	// Now supplies processing time, sampled once per batch or publication.

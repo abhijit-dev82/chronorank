@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 )
@@ -40,7 +41,7 @@ func (a postgresArchive) restore(ctx context.Context, cutoff time.Time, apply fu
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT s.at_ns,s.tenant,s.flow_key,s.estimated_bytes
+	rows, err := tx.QueryContext(ctx, `SELECT s.partition_id,s.source_offset,s.at_ns,s.tenant,s.flow_key,s.estimated_bytes,s.payload_format,s.payload
 		FROM flow_samples s JOIN flow_archive_cursors c USING(topic,partition_id)
 		WHERE s.topic=$1 AND s.at_ns >= $2 AND s.source_offset < c.next_offset`, a.topic, cutoff.UnixNano())
 	if err != nil {
@@ -48,14 +49,32 @@ func (a postgresArchive) restore(ctx context.Context, cutoff time.Time, apply fu
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var ns int64
+		var partition int
+		var offset, ns int64
 		var s sample
-		if err := rows.Scan(&ns, &s.Tenant, &s.Flow, &s.Bytes); err != nil {
+		var legacy sql.NullInt64
+		var format sql.NullString
+		if err := rows.Scan(&partition, &offset, &ns, &s.Tenant, &s.Flow, &legacy, &format, &s.payload); err != nil {
 			return nil, err
 		}
 		s.At = time.Unix(0, ns).UTC()
+		if format.Valid {
+			s.format = format.String
+		} else {
+			if !legacy.Valid {
+				return nil, fmt.Errorf("archive row has neither a metric format nor a legacy byte score")
+			}
+			s.format = "json"
+			s.payload, err = json.Marshal(struct {
+				sample
+				Bytes int64 `json:"bytes"`
+			}{s, legacy.Int64})
+			if err != nil {
+				return nil, err
+			}
+		}
 		if err := apply(s); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("archive partition %d offset %d: %w", partition, offset, err)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -105,7 +124,7 @@ func (a postgresArchive) append(ctx context.Context, m message) error {
 	if err := s.validate(); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO flow_samples(topic,partition_id,source_offset,at_ns,tenant,flow_key,estimated_bytes) VALUES($1,$2,$3,$4,$5,$6,$7)`, a.topic, m.partition, m.offset, s.At.UnixNano(), s.Tenant, s.Flow, s.Bytes); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO flow_samples(topic,partition_id,source_offset,at_ns,tenant,flow_key,payload_format,payload) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, a.topic, m.partition, m.offset, s.At.UnixNano(), s.Tenant, s.Flow, s.format, s.payload); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE flow_archive_cursors SET next_offset=$3 WHERE topic=$1 AND partition_id=$2`, a.topic, m.partition, next+1); err != nil {

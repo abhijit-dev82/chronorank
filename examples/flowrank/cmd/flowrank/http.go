@@ -11,7 +11,7 @@ import (
 	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
 )
 
-func workerHandler(rank *chronorank.MinuteRanker[int64], ready *atomic.Bool) http.Handler {
+func workerHandler(rank workerRanker, ready *atomic.Bool, metricID string) http.Handler {
 	mux := http.NewServeMux()
 	// Both endpoints stay unavailable until DB restore and Kafka catch-up finish.
 	handle := func(pattern string, serve http.HandlerFunc) {
@@ -37,7 +37,7 @@ func workerHandler(rank *chronorank.MinuteRanker[int64], ready *atomic.Bool) htt
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		board := rankapi.Board{AsOf: view.AsOf()}
+		board := rankapi.Board{MetricID: metricID, AsOf: view.AsOf()}
 		if tenant != "" { // The legacy tenant lookup returned no rows for a missing tenant.
 			board.Entries = top.Entries()
 		}
@@ -90,7 +90,7 @@ func workerHandler(rank *chronorank.MinuteRanker[int64], ready *atomic.Bool) htt
 		for i := range entries {
 			entries[i] = top.At(i)
 		}
-		writeBoard(w, rankapi.Board{AsOf: view.AsOf(), Entries: entries})
+		writeBoard(w, rankapi.Board{MetricID: metricID, AsOf: view.AsOf(), Entries: entries})
 	})
 	return mux
 }

@@ -21,8 +21,13 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ matrix.go }}
-          cache-dependency-path: go.mod
+          cache-dependency-path: |
+            go.mod
+            adapters/protobuf/go.sum
       - run: make check
+      - name: Check protobuf score selectors
+        working-directory: adapters/protobuf
+        run: go vet ./... && go test -race ./...
 
   recovery:
     name: PostgreSQL and Kafka recovery

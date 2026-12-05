@@ -15,9 +15,11 @@ const Horizon = 24 * time.Hour
 // Config controls retention, score aggregation and publication.
 type Config struct {
 	Retention          time.Duration
+	Periods            []time.Duration
 	Mode               score.Mode
 	MaxK               int
 	FlushInterval      time.Duration
+	ManualFlush        bool
 	MaxEventsPerBucket int
 	Now                func() time.Time
 }
@@ -81,9 +83,11 @@ func (e *Engine[T, E, S]) Init(cfg Config, topK func(map[string]T, int) S) error
 	if cfg.Retention == 0 {
 		cfg.Retention = Horizon
 	}
-	if cfg.Retention < basePeriod || cfg.Retention > Horizon || cfg.Retention%basePeriod != 0 {
-		return errors.New("chronorank: raw retention must be a multiple of 15m, up to 24h")
+	layout, err := newLayout(cfg.Retention, cfg.Periods)
+	if err != nil {
+		return err
 	}
+	cfg.Periods = nil // the layout owns the compiled levels
 	if cfg.Mode != score.Sum && cfg.Mode != score.Max {
 		return errors.New("chronorank: unknown aggregation mode")
 	}
@@ -104,7 +108,6 @@ func (e *Engine[T, E, S]) Init(cfg Config, topK func(map[string]T, int) S) error
 	e.requests = make(chan request[E])
 	e.done = make(chan struct{})
 	now := cfg.Now().UTC()
-	layout := newLayout(cfg.Retention)
 	e.current.Store(&generation[T, S]{asOf: now, layout: layout, buckets: make([]*bucketView[T, S], layout.slots)})
 	jobs := make(chan publication[T, S])
 	go e.publish(jobs)
@@ -166,8 +169,12 @@ func (e *Engine[T, E, S]) publish(jobs <-chan publication[T, S]) {
 }
 
 func (e *Engine[T, E, S]) run(now time.Time, jobs chan<- publication[T, S]) {
-	ticker := time.NewTicker(e.cfg.FlushInterval)
-	defer ticker.Stop()
+	var ticks <-chan time.Time
+	if !e.cfg.ManualFlush {
+		ticker := time.NewTicker(e.cfg.FlushInterval)
+		defer ticker.Stop()
+		ticks = ticker.C
+	}
 	defer close(jobs)
 	layout := e.current.Load().layout
 	slots := state[T, S]{layout: layout, buckets: make([]writeBucket[T, S], layout.slots)}
@@ -184,7 +191,7 @@ func (e *Engine[T, E, S]) run(now time.Time, jobs chan<- publication[T, S]) {
 	}
 	for {
 		select {
-		case <-ticker.C:
+		case <-ticks:
 			// Coalesce periodic ticks under load. Explicit flushes still act
 			// as barriers, with backpressure when the publisher is busy.
 			if inFlight != nil {

@@ -12,14 +12,18 @@ import (
 // One normalized observation occupies one Kafka offset. Event time, flow
 // identity, and sampling weight are fixed by the collector before archival.
 type sample struct {
-	At     time.Time `json:"at"`
-	Tenant string    `json:"tenant"`
-	Flow   string    `json:"flow"`
-	Bytes  int64     `json:"bytes"`
+	At      time.Time `json:"at"`
+	Tenant  string    `json:"tenant"`
+	Flow    string    `json:"flow"`
+	format  string
+	payload []byte
 }
 
 func (s sample) validate() error {
-	if s.At.IsZero() || s.Tenant == "" || s.Flow == "" || s.Bytes < 0 {
+	if s.payload == nil {
+		return errors.New("metric payload is null")
+	}
+	if s.At.IsZero() || s.Tenant == "" || s.Flow == "" || (s.format != "json" && s.format != "protobuf") {
 		return errors.New("invalid normalized flow sample")
 	}
 	return nil
@@ -150,7 +154,7 @@ func follow(ctx context.Context, src source, next cursors, apply func(message) e
 
 // recoverAndFollow keeps the reader offscreen during both the SQL scan and
 // catch-up to the broker's exclusive end offsets captured after that scan.
-func recoverAndFollow(ctx context.Context, a archive, src source, rank *chronorank.MinuteRanker[int64], retention time.Duration, now func() time.Time, tick <-chan time.Time, ready func()) error {
+func recoverAndFollow(ctx context.Context, a archive, src source, rank workerRanker, retention time.Duration, projection scoreProjection, now func() time.Time, tick <-chan time.Time, ready func()) error {
 	end := now().UTC().Truncate(time.Minute)
 	if err := rank.Publish(end); err != nil {
 		return err
@@ -166,11 +170,15 @@ func recoverAndFollow(ctx context.Context, a archive, src source, rank *chronora
 		if s.At.Before(clock.Truncate(time.Minute).Add(-retention)) {
 			return nil
 		}
+		value, err := projection.score(s)
+		if err != nil {
+			return err
+		}
 		// Each topic belongs to one region. The empty group is reserved for
 		// totals across its tenants, including flows shared by several tenants.
-		_, err := rank.WriteBatch([]chronorank.WindowEvent[int64]{
-			{At: s.At, Group: s.Tenant, Key: s.Flow, Score: s.Bytes},
-			{At: s.At, Group: "", Key: s.Flow, Score: s.Bytes},
+		_, err = rank.WriteBatch([]chronorank.WindowEvent[int64]{
+			{At: s.At, Group: s.Tenant, Key: s.Flow, Score: value},
+			{At: s.At, Group: "", Key: s.Flow, Score: value},
 		})
 		return err
 	}

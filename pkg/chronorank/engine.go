@@ -18,9 +18,11 @@ func New[T Score](cfg Config) (*Engine[T], error) {
 	e := new(Engine[T])
 	err := e.core.Init(ring.Config{
 		Retention:          cfg.Retention,
+		Periods:            cfg.Periods,
 		Mode:               score.Mode(cfg.Mode),
 		MaxK:               cfg.MaxK,
 		FlushInterval:      cfg.FlushInterval,
+		ManualFlush:        cfg.ManualFlush,
 		MaxEventsPerBucket: cfg.MaxEventsPerBucket,
 		Now:                cfg.Now,
 	}, topK[T])
@@ -73,8 +75,8 @@ func (e *Engine[T]) Rolling(end time.Time, width time.Duration) (Snapshot[T], er
 // AsOf returns the processing timestamp captured when this generation froze.
 func (v View[T]) AsOf() time.Time { return v.core.AsOf() }
 
-// Aligned returns a pre-ranked, allocation-free snapshot for a retained 15m, 1h,
-// 6h or full-retention bucket. The current bucket includes accepted events through AsOf.
+// Aligned returns a pre-ranked, allocation-free snapshot for a configured ring
+// period. The current bucket includes accepted events through AsOf.
 // A bucket whose start has expired returns ErrExpired, even if its tail is
 // still retained. Use Rolling to query that tail.
 func (v View[T]) Aligned(at time.Time, period time.Duration) (Snapshot[T], error) {

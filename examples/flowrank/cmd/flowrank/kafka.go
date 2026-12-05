@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -10,7 +11,7 @@ import (
 	"github.com/segmentio/kafka-go"
 )
 
-type kafkaFeed struct{ broker, topic string }
+type kafkaFeed struct{ broker, topic, format string }
 
 // Read the broker's actual retained range. A stale archive is an error: a
 // reset to the oldest available record would silently remove some samples.
@@ -73,7 +74,7 @@ func (f kafkaFeed) stream(ctx context.Context, next cursors) <-chan delivery {
 					msg, d.err = r.FetchMessage(ctx)
 					if d.err == nil {
 						d.msg.partition, d.msg.offset = msg.Partition, msg.Offset
-						d.err = json.Unmarshal(msg.Value, &d.msg.sample)
+						d.msg.sample, d.err = decodeSample(f.format, msg)
 						if d.err != nil {
 							d.err = fmt.Errorf("partition %d offset %d: %w", msg.Partition, msg.Offset, d.err)
 						}
@@ -92,4 +93,45 @@ func (f kafkaFeed) stream(ctx context.Context, next cursors) <-chan delivery {
 	}
 	go func() { wg.Wait(); close(out) }()
 	return out
+}
+
+// JSON records carry routing metadata in the body. Binary protobuf records
+// carry the same three fields in Kafka headers, leaving the value untouched.
+func decodeSample(format string, msg kafka.Message) (sample, error) {
+	s := sample{format: format, payload: msg.Value}
+	switch format {
+	case "json":
+		if err := json.Unmarshal(msg.Value, &s); err != nil {
+			return sample{}, err
+		}
+	case "protobuf":
+		var seenAt, seenTenant, seenFlow bool
+		for _, h := range msg.Headers {
+			switch h.Key {
+			case "at":
+				if seenAt {
+					return sample{}, errors.New("duplicate at header")
+				}
+				seenAt = true
+				at, err := time.Parse(time.RFC3339Nano, string(h.Value))
+				if err != nil {
+					return sample{}, fmt.Errorf("at header: %w", err)
+				}
+				s.At = at
+			case "tenant":
+				if seenTenant {
+					return sample{}, errors.New("duplicate tenant header")
+				}
+				seenTenant, s.Tenant = true, string(h.Value)
+			case "flow":
+				if seenFlow {
+					return sample{}, errors.New("duplicate flow header")
+				}
+				seenFlow, s.Flow = true, string(h.Value)
+			}
+		}
+	default:
+		return sample{}, fmt.Errorf("unknown metric format %q", format)
+	}
+	return s, s.validate()
 }

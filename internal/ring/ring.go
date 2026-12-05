@@ -2,13 +2,14 @@
 package ring
 
 import (
+	"fmt"
 	"maps"
 	"time"
 
 	"github.com/abhijit-dev82/chronorank/internal/score"
 )
 
-// A 24h interval can intersect two buckets with the same modulo index.
+// A retained interval can intersect two buckets with the same modulo index.
 type ringLevel struct {
 	seconds int64
 	count   int
@@ -19,29 +20,40 @@ type ringLevel struct {
 type ringLayout struct {
 	retention time.Duration
 	levels    []ringLevel
+	byPeriod  map[time.Duration]ringLevel
 	slots     int
 }
 
-func newLayout(retention time.Duration) *ringLayout {
-	l := &ringLayout{retention: retention}
-	for _, period := range []time.Duration{basePeriod, time.Hour, 6 * time.Hour, retention} {
-		if period > retention || l.aligned(period) {
-			continue
+func newLayout(retention time.Duration, periods []time.Duration) (*ringLayout, error) {
+	if retention < time.Minute || retention > Horizon || retention%time.Minute != 0 {
+		return nil, fmt.Errorf("%w: raw retention must be whole minutes from 1m to 24h", score.ErrPeriod)
+	}
+	if len(periods) == 0 {
+		if retention%(15*time.Minute) != 0 {
+			return nil, fmt.Errorf("%w: default rings require a retention multiple of 15m", score.ErrPeriod)
+		}
+		periods = nil // do not use the capacity of a caller's empty slice
+		for _, period := range []time.Duration{15 * time.Minute, time.Hour, 6 * time.Hour} {
+			if period < retention {
+				periods = append(periods, period)
+			}
+		}
+		periods = append(periods, retention)
+	}
+	l := &ringLayout{retention: retention, byPeriod: make(map[time.Duration]ringLevel)}
+	var previous time.Duration
+	for _, period := range periods {
+		if period <= previous || period > retention || period%time.Minute != 0 {
+			return nil, fmt.Errorf("%w: ring widths must be strictly increasing whole minutes within retention, got %s after %s", score.ErrPeriod, period, previous)
 		}
 		count := int((retention + period - 1) / period)
-		l.levels = append(l.levels, ringLevel{int64(period / time.Second), count, l.slots})
+		level := ringLevel{seconds: int64(period / time.Second), count: count, offset: l.slots}
+		l.levels = append(l.levels, level)
+		l.byPeriod[period] = level
 		l.slots += count + 1 // one extra slot covers the partially retained oldest bucket
+		previous = period
 	}
-	return l
-}
-
-func (l *ringLayout) aligned(period time.Duration) bool {
-	for _, level := range l.levels {
-		if period == time.Duration(level.seconds)*time.Second {
-			return true
-		}
-	}
-	return false
+	return l, nil
 }
 
 // Epoch alignment uses floor division, including for timestamps before 1970.
@@ -69,7 +81,7 @@ func (r ringLevel) overflow() int { return r.offset + r.count }
 
 const eventsPerPage = 256
 
-// An offset into a 15-minute bucket carries full nanosecond precision in
+// An offset into a base bucket carries full nanosecond precision in
 // eight bytes. Keeping records in fixed pages avoids moving a hot bucket's
 // entire history when it grows.
 type eventRecord[T score.Score] struct {
@@ -206,19 +218,13 @@ type bucketView[T score.Score, S any] struct {
 	events      eventLog[T]
 }
 
-func (g *generation[T, S]) lookup(period time.Duration, at time.Time) *bucketView[T, S] {
-	for _, r := range g.layout.levels {
-		if period != time.Duration(r.seconds)*time.Second {
-			continue
-		}
-		start := floorSecond(at.Unix(), r.seconds)
-		if b := g.buckets[r.index(start)]; b != nil && b.windowStart == start {
-			return b
-		}
-		if b := g.buckets[r.overflow()]; b != nil && b.windowStart == start {
-			return b
-		}
-		break
+func (g *generation[T, S]) lookup(r ringLevel, at time.Time) *bucketView[T, S] {
+	start := floorSecond(at.Unix(), r.seconds)
+	if b := g.buckets[r.index(start)]; b != nil && b.windowStart == start {
+		return b
+	}
+	if b := g.buckets[r.overflow()]; b != nil && b.windowStart == start {
+		return b
 	}
 	return nil
 }

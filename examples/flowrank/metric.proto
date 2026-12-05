@@ -1,0 +1,12 @@
+syntax = "proto2";
+package telemetry;
+
+// Store the event time, tenant and flow in the Kafka headers.
+message Metric {
+  optional Counters counters = 1;
+}
+
+message Counters {
+  optional uint64 bytes = 1;
+  optional uint64 packets = 2;
+}

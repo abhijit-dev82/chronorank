@@ -24,7 +24,7 @@ GOMEMLIMIT=1GiB go run ./cmd/benchmarks/prototype -tenants=1000 -samples-per-15m
 GOMEMLIMIT=1GiB go run ./cmd/benchmarks/prototype -tenants=1000 -samples-per-15m=407812 -unique-per-event
 ```
 
-The raw-event `Engine` accepts `Config.Retention` in 15-minute increments from 15 minutes to 24 hours. At this rate, four hours contain **199 MiB** of raw record payload. The 24-hour default retains 39,149,952 observations, with **1.17 GiB** of raw record payload before page rounding, flow keys, score maps, snapshots and GC.
+With its default ring periods, the raw-event `Engine` accepts `Config.Retention` in 15-minute increments up to 24 hours. Explicit `Config.Periods` allow whole-minute retention up to the same limit. At this rate, four hours contain **199 MiB** of raw record payload. The 24-hour default retains 39,149,952 observations, with **1.17 GiB** of raw record payload before page rounding, flow keys, score maps, snapshots and GC.
 
 ## Convert fabric traffic to samples
 
