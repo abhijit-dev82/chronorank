@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,6 +81,10 @@ func TestHandoffAndRestart(t *testing.T) {
 					if err != nil || got.Len() != 1 || got.At(0).Score != want {
 						t.Fatalf("width %s: got %+v, %v; want %d", width, got.Entries(), err, want)
 					}
+					all, err := v.Top("", width)
+					if err != nil || all.Len() != 1 || all.At(0).Key != "flow" || all.At(0).Score != want+other.Bytes {
+						t.Fatalf("region width %s: got %+v, %v; want %d", width, all.Entries(), err, want+other.Bytes)
+					}
 				}
 			})
 			if !published || err == nil {
@@ -92,6 +97,10 @@ func TestHandoffAndRestart(t *testing.T) {
 			s, err := r.View().Top("tenant", 4*time.Hour)
 			if err != nil || s.At(0).Score != 131 {
 				t.Fatalf("next minute: %+v, %v", s.Entries(), err)
+			}
+			all, err := r.View().Top("", 4*time.Hour)
+			if err != nil || all.Len() != 1 || all.At(0).Score != 151 {
+				t.Fatalf("region next minute: %+v, %v", all.Entries(), err)
 			}
 		})
 	}
@@ -122,5 +131,79 @@ func TestApplyFailureDoesNotAdvanceCursor(t *testing.T) {
 	err := follow(context.Background(), feedFixture{bounds{0: {0, 11}}, []message{{partition: 0, offset: 10}}}, next, func(message) error { return unavailable }, func() error { t.Fatal("premature readiness"); return nil }, nil, nil)
 	if !errors.Is(err, unavailable) || next[0] != 10 {
 		t.Fatalf("err %v, cursor %v", err, next)
+	}
+}
+
+type liveFeed struct {
+	in  chan delivery
+	end atomic.Int64
+}
+
+func (f *liveFeed) bounds(context.Context) (bounds, error) {
+	return bounds{0: {0, f.end.Load()}}, nil
+}
+
+func (f *liveFeed) stream(context.Context, cursors) <-chan delivery { return f.in }
+
+func TestLiveLateSamplePublishedAtNextBoundary(t *testing.T) {
+	end := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	var clock atomic.Int64
+	clock.Store(end.Add(25 * time.Second).Unix())
+	now := func() time.Time { return time.Unix(clock.Load(), 0).UTC() }
+	archived := sample{end.Add(-time.Minute), "alpha", "flow", 8}
+	db := snapshotFixture{[]sample{archived}, cursors{0: 0}}
+	src := &liveFeed{in: make(chan delivery)}
+	tick := make(chan time.Time)
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	r, err := chronorank.NewMinuteRanker[int64](chronorank.MinuteConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go func() {
+		done <- recoverAndFollow(ctx, db, src, r, 4*time.Hour, now, tick, func() { close(ready) })
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("recovery exited: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	before := r.View()
+	src.end.Store(1)
+	late := sample{end.Add(-2 * time.Minute), "bravo", "flow", 7}
+	select {
+	case src.in <- delivery{msg: message{0, 0, late}}:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	nextEnd := end.Add(time.Minute)
+	clock.Store(nextEnd.Unix())
+	select {
+	case tick <- nextEnd:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// The worker handles a tick synchronously before its next cancellation check.
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("shutdown: %v", err)
+	}
+	old, err := before.Top("", 5*time.Minute)
+	if err != nil || !before.AsOf().Equal(end) || old.Len() != 1 || old.At(0).Score != 8 {
+		t.Fatalf("prior view %s: %+v, %v", before.AsOf(), old.Entries(), err)
+	}
+	after := r.View()
+	if !after.AsOf().Equal(nextEnd) {
+		t.Fatalf("published end %s; want %s", after.AsOf(), nextEnd)
+	}
+	for group, want := range map[string]int64{"alpha": 8, "bravo": 7, "": 15} {
+		got, err := after.Top(group, 5*time.Minute)
+		if err != nil || got.Len() != 1 || got.At(0).Score != want {
+			t.Fatalf("group %q: %+v, %v; want %d", group, got.Entries(), err, want)
+		}
 	}
 }

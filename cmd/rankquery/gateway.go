@@ -1,0 +1,272 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/abhijit-dev82/chronorank"
+	"github.com/abhijit-dev82/chronorank/internal/rankapi"
+)
+
+const (
+	maxFanout        = 8
+	maxWorkerBytes   = 1 << 20
+	maxCombinedBytes = 32 << 20
+)
+
+type gateway struct {
+	routes  map[string][]string
+	client  *http.Client
+	now     func() time.Time
+	timeout time.Duration
+	slots   chan struct{} // shared across simultaneous queries and regions
+}
+
+func newGateway(routes map[string][]string, client *http.Client, now func() time.Time, timeout time.Duration) (*gateway, error) {
+	if client == nil || now == nil || timeout <= 0 {
+		return nil, fmt.Errorf("gateway requires an HTTP client, clock and positive timeout")
+	}
+	normalized, err := normalizeRoutes(routes)
+	if err != nil {
+		return nil, err
+	}
+	// A worker's redirect could move a query outside its assigned region.
+	c := *client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &gateway{normalized, &c, now, timeout, make(chan struct{}, maxFanout)}, nil
+}
+
+type regionalQuery struct {
+	region, window, tenant string
+	end                    time.Time
+	k                      int
+}
+
+type result struct {
+	Region  string                        `json:"region"`
+	Window  string                        `json:"window"`
+	Tenant  string                        `json:"tenant,omitempty"`
+	AsOf    time.Time                     `json:"as_of"`
+	Entries []chronorank.RankEntry[int64] `json:"entries"`
+}
+
+func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	end := g.now().UTC().Truncate(time.Minute)
+	if r.URL.Path != "/v1/top" {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		replyError(w, http.StatusMethodNotAllowed, "use GET")
+		return
+	}
+	params, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		replyError(w, http.StatusBadRequest, "invalid query encoding")
+		return
+	}
+	for field, values := range params {
+		if field != "region" && field != "tenant" && field != "window" && field != "k" {
+			replyError(w, http.StatusBadRequest, "unknown query parameter")
+			return
+		}
+		if len(values) != 1 || values[0] == "" {
+			replyError(w, http.StatusBadRequest, "parameters must have one nonempty value")
+			return
+		}
+	}
+	region := params.Get("region")
+	if strings.TrimSpace(region) == "" {
+		replyError(w, http.StatusBadRequest, "region is required")
+		return
+	}
+	_, k, err := rankapi.ParseWindowK(params)
+	if err != nil {
+		replyError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	workers, ok := g.routes[region]
+	if !ok {
+		replyError(w, http.StatusNotFound, "unknown region")
+		return
+	}
+	q := regionalQuery{region: region, window: params.Get("window"), tenant: params.Get("tenant"), end: end, k: k}
+	ctx, cancel := context.WithTimeout(r.Context(), g.timeout)
+	defer cancel()
+	entries, err := g.gather(ctx, workers, q)
+	if err != nil {
+		status := http.StatusServiceUnavailable
+		var failure *workerError
+		var networkError net.Error
+		if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &networkError) && networkError.Timeout() {
+			status = http.StatusGatewayTimeout
+		} else if errors.As(err, &failure) {
+			status = failure.status
+		}
+		replyError(w, status, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(result{q.region, q.window, q.tenant, q.end, entries})
+}
+
+func replyError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+}
+
+type workerError struct {
+	status int
+	text   string
+}
+
+func (e *workerError) Error() string { return e.text }
+
+// An error from any worker cancels outstanding requests. The gateway does
+// not emit a response body until every contribution has been validated.
+func (g *gateway) gather(ctx context.Context, workers []string, q regionalQuery) ([]chronorank.RankEntry[int64], error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	params := url.Values{"window": {q.window}, "end": {q.end.Format(time.RFC3339)}, "k": {strconv.Itoa(q.k)}}
+	if q.tenant != "" {
+		params.Set("tenant", q.tenant)
+	}
+	suffix := "/internal/top?" + params.Encode()
+	shards := make([][]chronorank.RankEntry[int64], len(workers))
+	var totalBytes atomic.Int64
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	var once sync.Once
+	var firstErr error
+	for i := 0; i < min(len(workers), maxFanout); i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ctx.Err() == nil {
+				index := int(next.Add(1) - 1)
+				if index >= len(workers) {
+					return
+				}
+				select {
+				case g.slots <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+				board, err := g.fetch(ctx, workers[index]+suffix, q, &totalBytes)
+				<-g.slots
+				if err != nil {
+					once.Do(func() { firstErr = err; cancel() })
+					return
+				}
+				shards[index] = board
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// MergeTopK requires exclusive ownership of every key. Check all visible
+	// entries, including those that would be dropped by the final limit.
+	seen := make(map[string]struct{})
+	for _, shard := range shards {
+		for _, entry := range shard {
+			if _, duplicate := seen[entry.Key]; duplicate {
+				return nil, &workerError{http.StatusBadGateway, "duplicate key in worker results"}
+			}
+			seen[entry.Key] = struct{}{}
+		}
+	}
+	best := chronorank.MergeTopK(shards, q.k)
+	if best == nil {
+		best = []chronorank.RankEntry[int64]{}
+	}
+	return best, ctx.Err()
+}
+
+func (g *gateway) fetch(ctx context.Context, endpoint string, q regionalQuery, totalBytes *atomic.Int64) ([]chronorank.RankEntry[int64], error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := g.client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var timedOut net.Error
+		if errors.As(err, &timedOut) && timedOut.Timeout() {
+			return nil, context.DeadlineExceeded
+		}
+		return nil, &workerError{http.StatusServiceUnavailable, "worker unavailable"}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		switch resp.StatusCode {
+		case http.StatusBadRequest, http.StatusUnprocessableEntity:
+			return nil, &workerError{http.StatusUnprocessableEntity, "worker does not support the requested window or k"}
+		case http.StatusGatewayTimeout, http.StatusRequestTimeout:
+			return nil, context.DeadlineExceeded
+		case http.StatusServiceUnavailable, http.StatusTooManyRequests:
+			return nil, &workerError{http.StatusServiceUnavailable, "worker unavailable or not ready"}
+		default:
+			return nil, &workerError{http.StatusBadGateway, "unexpected worker response"}
+		}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxWorkerBytes+1))
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, &workerError{http.StatusBadGateway, "incomplete worker response"}
+	}
+	if len(body) > maxWorkerBytes || totalBytes.Add(int64(len(body))) > maxCombinedBytes {
+		return nil, &workerError{http.StatusBadGateway, "worker results exceed response size limit"}
+	}
+	// Pointer fields distinguish missing/null fields from legitimate empty
+	// keys, zero scores and the timestamp of the Go zero time.
+	var board struct {
+		AsOf    *time.Time `json:"as_of"`
+		Entries []struct {
+			Key   *string `json:"Key"`
+			Score *int64  `json:"Score"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(body, &board); err != nil || board.AsOf == nil || board.Entries == nil || len(board.Entries) > q.k {
+		return nil, &workerError{http.StatusBadGateway, "invalid worker leaderboard"}
+	}
+	if !board.AsOf.Equal(q.end) {
+		return nil, &workerError{http.StatusBadGateway, "worker returned a different publication time"}
+	}
+	entries := make([]chronorank.RankEntry[int64], len(board.Entries))
+	for i, e := range board.Entries {
+		if e.Key == nil || e.Score == nil {
+			return nil, &workerError{http.StatusBadGateway, "worker entry requires a key and score"}
+		}
+		entries[i] = chronorank.RankEntry[int64]{Key: *e.Key, Score: *e.Score}
+		if i > 0 {
+			prev := entries[i-1]
+			if prev.Score < *e.Score || prev.Score == *e.Score && prev.Key >= *e.Key {
+				return nil, &workerError{http.StatusBadGateway, "worker ranking out of order"}
+			}
+		}
+	}
+	return entries, nil
+}

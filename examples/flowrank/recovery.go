@@ -70,6 +70,10 @@ type archive interface {
 	restore(context.Context, time.Time, func(sample) error) (cursors, error)
 }
 
+func untilNextMinute(now time.Time) time.Duration {
+	return now.UTC().Truncate(time.Minute).Add(time.Minute).Sub(now)
+}
+
 // follow checks the DB cut against the retained log before consuming. The
 // feed contract is one contiguous nontransactional, uncompacted data stream
 // per partition. Stop on a gap, including a client reset past an expired offset.
@@ -83,6 +87,14 @@ func follow(ctx context.Context, src source, next cursors, apply func(message) e
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// Region workers can start at different times. Recalculate the next UTC
+	// boundary after each tick so they all target the same exclusive end.
+	var timer *time.Timer
+	if tick == nil {
+		timer = time.NewTimer(untilNextMinute(time.Now()))
+		defer timer.Stop()
+		tick = timer.C
+	}
 	in := src.stream(ctx, next)
 	for {
 		if onReady != nil && fence.reached(next) {
@@ -95,6 +107,9 @@ func follow(ctx context.Context, src source, next cursors, apply func(message) e
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-tick:
+			if timer != nil {
+				timer.Reset(untilNextMinute(time.Now()))
+			}
 			nowBounds, err := src.bounds(ctx)
 			if err != nil {
 				return err
@@ -109,6 +124,9 @@ func follow(ctx context.Context, src source, next cursors, apply func(message) e
 			}
 		case d, ok := <-in:
 			if !ok {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				return errors.New("Kafka reader stopped")
 			}
 			if d.err != nil {
@@ -148,7 +166,12 @@ func recoverAndFollow(ctx context.Context, a archive, src source, rank *chronora
 		if s.At.Before(clock.Truncate(time.Minute).Add(-retention)) {
 			return nil
 		}
-		_, err := rank.WriteBatch([]chronorank.WindowEvent[int64]{{At: s.At, Group: s.Tenant, Key: s.Flow, Score: s.Bytes}})
+		// Each topic belongs to one region. The empty group is reserved for
+		// totals across its tenants, including flows shared by several tenants.
+		_, err := rank.WriteBatch([]chronorank.WindowEvent[int64]{
+			{At: s.At, Group: s.Tenant, Key: s.Flow, Score: s.Bytes},
+			{At: s.At, Group: "", Key: s.Flow, Score: s.Bytes},
+		})
 		return err
 	}
 	// The snapshot includes observations in the open minute as well.

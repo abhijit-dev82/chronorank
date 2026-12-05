@@ -145,7 +145,15 @@ The read workload has four populated base buckets. The write workload rotates th
 
 ## Running a ranking service
 
-The runnable service example archives normalized flow records in PostgreSQL. On restart it recovers rankings and per-partition next offsets from the same database snapshot, catches up to Kafka, then serves published boards. PostgreSQL and Kafka drivers are isolated in the example module. [Service, schema, recovery contract and commands](examples/flowrank/README.md)
+`rankquery` is the HTTP front end for regional rankings. A client chooses a region, a window and K. The service queries the workers assigned to that region in parallel and merges their local Top-K results for the same completed UTC minute. The example below requests the ten highest-scoring flows across all tenants in Region 1.
+
+```sh
+go run ./cmd/rankquery -routes examples/flowrank/routes.example.json
+# From a second terminal, with the ranking workers running:
+curl -fsS 'http://127.0.0.1:8090/v1/top?region=region-1&window=15m&k=10'
+```
+
+Each example worker consumes one Kafka topic and publishes both tenant and region-wide flow totals. On restart it recovers contributions and per-partition next offsets from one PostgreSQL snapshot, catches up to Kafka, then serves rankings. Kafka and PostgreSQL drivers live in the worker example module. The query service and the ranking library use the standard library. [Worker setup, regional routing and recovery](examples/flowrank/README.md)
 
 For multi-tenant flow dashboards, the sizing note models a four-hour horizon from admitted sample rate and flow churn and includes measured process CPU and memory. [Sizing multi-tenant flow rankings](reports/Sizing%20multi-tenant%20flow%20rankings.md)
 

@@ -80,7 +80,7 @@ func TestPostgresKafkaIntegration(t *testing.T) {
 	}
 	// Commit another archive row after restore has acquired its snapshot.
 	// It must be visible through the Kafka tail exactly once.
-	s2 := sample{now.Add(-time.Minute), "alpha", "red", 9}
+	s2 := sample{now.Add(-time.Minute), "bravo", "red", 9}
 	wrapped := afterSnapshotRow{a, func() error {
 		produce(s2)
 		return a.append(ctx, message{0, 1, s2})
@@ -96,9 +96,11 @@ func TestPostgresKafkaIntegration(t *testing.T) {
 		if !wasReady {
 			t.Fatalf("never caught up: %v", err)
 		}
-		got, err := r.View().Top("alpha", 5*time.Minute)
-		if err != nil || got.Len() != 1 || got.At(0).Score != 49 {
-			t.Fatalf("recovered %+v, err %v", got.Entries(), err)
+		for group, want := range map[string]int64{"alpha": 40, "bravo": 9, "": 49} {
+			got, err := r.View().Top(group, 5*time.Minute)
+			if err != nil || got.Len() != 1 || got.At(0).Score != want {
+				t.Fatalf("group %q recovered %+v, err %v; want %d", group, got.Entries(), err, want)
+			}
 		}
 		stop()
 	}

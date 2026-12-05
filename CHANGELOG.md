@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added a regional HTTP query service with tenant filtering, minute-aligned worker queries, and a merged Top-K across disjoint Kafka topic shards.
+
 - Added grouped minute-aligned leaderboards with configurable retention, cached 5m and 15m reads, and incremental integer SUM expiry.
 - Added configurable retention for arbitrary-endpoint engines and a PostgreSQL/Kafka recovery service example in its own module.
 - Added UTC-aligned 15-minute, hourly, six-hour and daily leaderboards, plus rolling queries over any duration up to 24 hours.

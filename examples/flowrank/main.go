@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/abhijit-dev82/chronorank"
+	"github.com/abhijit-dev82/chronorank/internal/rankapi"
 	_ "github.com/lib/pq"
 )
 
@@ -38,8 +38,6 @@ func run(ctx context.Context) error {
 	defer db.Close()
 	a := postgresArchive{db: db, topic: *topic}
 	f := kafkaFeed{broker: *broker, topic: *topic}
-	ticker := time.NewTicker(time.Minute)
-	defer ticker.Stop()
 	switch *mode {
 	case "init":
 		_, err := db.ExecContext(ctx, schema)
@@ -53,51 +51,32 @@ func run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		return follow(ctx, f, next, func(m message) error { return a.append(ctx, m) }, nil, ticker.C, nil)
+		return follow(ctx, f, next, func(m message) error { return a.append(ctx, m) }, nil, nil, nil)
 	case "serve":
 		if *retention == 0 {
 			return errors.New("-retention must be a positive whole number of minutes")
 		}
-		r, err := chronorank.NewMinuteRanker[int64](chronorank.MinuteConfig{Retention: *retention, MaxK: 100})
+		r, err := chronorank.NewMinuteRanker[int64](chronorank.MinuteConfig{Retention: *retention, MaxK: rankapi.MaxK})
 		if err != nil {
 			return err
 		}
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		var ready atomic.Bool
-		mux := http.NewServeMux()
-		mux.HandleFunc("GET /top", func(w http.ResponseWriter, req *http.Request) {
-			if !ready.Load() {
-				http.Error(w, "rebuilding", http.StatusServiceUnavailable)
-				return
-			}
-			width, err := time.ParseDuration(req.URL.Query().Get("window"))
-			if err != nil {
-				http.Error(w, "invalid window", http.StatusBadRequest)
-				return
-			}
-			view := r.View()
-			top, err := view.Top(req.URL.Query().Get("tenant"), width)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(struct {
-				AsOf    time.Time                     `json:"as_of"`
-				Entries []chronorank.RankEntry[int64] `json:"entries"`
-			}{view.AsOf(), top.Entries()})
-		})
-		server := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+		server := &http.Server{Addr: *listen, Handler: workerHandler(r, &ready), ReadHeaderTimeout: 5 * time.Second}
 		errs := make(chan error, 2)
 		go func() { errs <- server.ListenAndServe() }()
 		go func() {
-			errs <- recoverAndFollow(ctx, a, f, r, *retention, time.Now, ticker.C, func() { ready.Store(true) })
+			errs <- recoverAndFollow(ctx, a, f, r, *retention, time.Now, nil, func() { ready.Store(true) })
 		}()
 		err = <-errs
-		cancel()
 		ready.Store(false)
-		_ = server.Close()
+		cancel()
+		shutdown, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if server.Shutdown(shutdown) != nil {
+			_ = server.Close()
+		}
 		<-errs
 		return err
 	default:
