@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1100" viewBox="0 0 1200 1100" role="img" aria-labelledby="title desc">
+  <title id="title">ChronoRank HA topology and Top-K failover</title>
+  <desc id="desc">Two query pods share a writable PostgreSQL registry. Both replicas of each shard independently consume their entire Kafka topic. Workers heartbeat through the registry Service. After query pod 1 stops, a new HTTP request reaches query pod 2. It reads the registry and asks shards A and B in parallel. Worker A0 fails mid-call. A1 replies with amber 19 and B0 replies with green 30. B1 receives no query. Pod 2 merges one board per shard, rechecks membership and leases, and returns green 30 then amber 19.</desc>
+  <defs>
+    <marker id="rpc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 9 5 0 10z" fill="#345771"/></marker>
+    <marker id="feed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 9 5 0 10z" fill="#137664"/></marker>
+    <marker id="reg" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 9 5 0 10z" fill="#745686"/></marker>
+    <style>
+      text {font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;fill:#163443}
+      .title {font-size:39px;font-weight:720} .intro {font-size:19px;fill:#445e6c}
+      .head {font-size:26px;font-weight:700} .label {font-size:19px;font-weight:650}
+      .body {font-size:17px} .small {font-size:15px;fill:#48616d} .smhead {font-size:15px;font-weight:650}
+      .mono {font:17px ui-monospace,Menlo,Consolas,monospace}
+      .center {text-anchor:middle} .end {text-anchor:end}
+      .panel {fill:white;stroke:#c5d7db} .bluebox {fill:#e9f2f8;stroke:#a6c4d6}
+      .shard {fill:#f6faf9;stroke:#afc9c4} .worker {fill:white;stroke:#a9c8c0}
+      .tealbox {fill:#deefe9;stroke:#8bbbad} .purplebox {fill:#f1edf6;stroke:#c8bad7}
+      .query {stroke:#345771;stroke-width:2.2;fill:none;marker-end:url(#rpc)}
+      .topic {stroke:#137664;stroke-width:2.2;fill:none;marker-end:url(#feed)}
+      .lease {stroke:#745686;stroke-width:2;fill:none;marker-end:url(#reg)}
+      .both {marker-start:url(#reg)} .purple {fill:#69477e} .green {fill:#116856}
+      .red {fill:#9c412c} .white {fill:#fff}
+    </style>
+  </defs>
+  <rect width="1200" height="1100" fill="#f3f7f7"/>
+  <text x="38" y="55" class="title">ChronoRank HA</text>
+  <text x="39" y="85" class="intro">Two query pods share routing state. Two warm replicas independently maintain each shard’s ranking.</text>
+
+  <rect x="23" y="107" width="1154" height="466" rx="14" class="panel"/>
+  <text x="46" y="148" class="head">Serving topology</text>
+  <text x="47" y="174" class="small">Either query pod can call the workers.</text>
+  <text x="485" y="151" class="smhead">Worker pods in scope fabric-a</text>
+  <text x="958" y="151" class="smhead">Kafka topics</text>
+
+  <rect x="46" y="192" width="83" height="52" rx="8" fill="#f4f7f8" stroke="#bed0d5"/>
+  <text x="88" y="224" class="body center">Client</text>
+  <path d="M131 218h25" class="query"/>
+  <rect x="160" y="192" width="246" height="52" rx="8" class="bluebox"/>
+  <text x="283" y="215" class="label center">chronorank-query</text>
+  <text x="283" y="235" class="small center">HTTP :8090 · selects one pod</text>
+  <path d="M283 245v13H129v23" class="query"/>
+  <path d="M283 258h36v23" class="query"/>
+  <rect x="46" y="285" width="165" height="61" rx="8" class="bluebox"/>
+  <rect x="233" y="285" width="173" height="61" rx="8" class="bluebox"/>
+  <text x="129" y="311" class="label center">Query pod 1</text><text x="129" y="333" class="small center">HTTP + gRPC registry</text>
+  <text x="319" y="311" class="label center">Query pod 2</text><text x="319" y="333" class="small center">HTTP + gRPC registry</text>
+
+  <path d="M129 352v51M319 352v51" stroke="#745686" stroke-width="2" fill="none"/>
+  <path d="M129 353v47" class="lease both"/><path d="M319 353v47" class="lease both"/>
+  <text x="223" y="382" class="small center purple">read / renew</text>
+  <path d="M49 418c0-9 71-16 177-16s177 7 177 16v42c0 9-71 16-177 16s-177-7-177-16z" class="purplebox"/>
+  <path d="M49 418c0 9 71 15 177 15s177-6 177-15" fill="none" stroke="#c8bad7"/>
+  <text x="226" y="457" class="label center purple">Shared PostgreSQL registry</text>
+  <text x="226" y="495" class="small center">Expected shards, replica identities and leases</text>
+
+  <path d="M407 317h38v-94h34" class="query"/>
+  <path d="M445 317v66h34" class="query"/>
+  <text x="444" y="203" class="smhead center">gRPC</text>
+
+  <rect x="485" y="174" width="369" height="142" rx="9" class="shard"/>
+  <text x="505" y="202" class="label">Shard flows-a</text>
+  <rect x="504" y="215" width="328" height="37" rx="5" class="worker"/><rect x="504" y="264" width="328" height="37" rx="5" class="worker"/>
+  <text x="520" y="240" class="body">flows-a-0</text><text x="813" y="240" class="small end">warm replica 0</text>
+  <text x="520" y="289" class="body">flows-a-1</text><text x="813" y="289" class="small end">warm replica 1</text>
+  <rect x="485" y="333" width="369" height="142" rx="9" class="shard"/>
+  <text x="505" y="361" class="label">Shard flows-b</text>
+  <rect x="504" y="374" width="328" height="37" rx="5" class="worker"/><rect x="504" y="423" width="328" height="37" rx="5" class="worker"/>
+  <text x="520" y="399" class="body">flows-b-0</text><text x="813" y="399" class="small end">warm replica 0</text>
+  <text x="520" y="448" class="body">flows-b-1</text><text x="813" y="448" class="small end">warm replica 1</text>
+
+  <rect x="958" y="226" width="194" height="64" rx="8" class="tealbox"/>
+  <text x="1055" y="252" class="label center green">flows-a</text><text x="1055" y="276" class="small center">All partitions</text>
+  <path d="M956 258h-50v-24h-68" class="topic"/><path d="M906 258v25h-68" class="topic"/>
+  <rect x="958" y="385" width="194" height="64" rx="8" class="tealbox"/>
+  <text x="1055" y="411" class="label center green">flows-b</text><text x="1055" y="435" class="small center">All partitions</text>
+  <path d="M956 417h-50v-24h-68" class="topic"/><path d="M906 417v25h-68" class="topic"/>
+  <text x="485" y="495" class="small">Every replica consumes the full input for its own shard.</text>
+
+  <rect x="46" y="518" width="1106" height="37" rx="6" fill="#f5f2f8"/>
+  <text x="62" y="542" class="smhead purple">Lease renewal</text>
+  <text x="208" y="542" class="body">Worker</text><path d="M273 536h32" class="lease"/>
+  <text x="319" y="542" class="body">chronorank-registry :9090</text><path d="M531 536h36" class="lease"/>
+  <text x="581" y="542" class="body">Either query pod</text><path d="M728 536h36" class="lease"/>
+  <text x="780" y="542" class="body">Shared PostgreSQL registry</text>
+
+  <rect x="23" y="590" width="1154" height="486" rx="14" class="panel"/>
+  <text x="46" y="632" class="head">One request during a worker failure</text>
+  <rect x="47" y="653" width="1105" height="69" rx="7" class="bluebox"/>
+  <text x="65" y="679" class="mono">GET /v1/top?scope=fabric-a&amp;window=15m&amp;k=2</text>
+  <text x="65" y="705" class="body">Query pod 1 is offline. Pod 2 accepts this request, pins the end minute and reads fabric-a’s shard list from PostgreSQL.</text>
+
+  <path d="M600 723v14H318v13" class="query"/><path d="M600 737h279v13" class="query"/>
+  <rect x="47" y="755" width="540" height="133" rx="8" class="shard"/>
+  <text x="65" y="784" class="label">Shard flows-a</text>
+  <rect x="65" y="797" width="504" height="32" rx="5" fill="#faebe6" stroke="#e2bbac"/>
+  <text x="77" y="819" class="smhead red">flows-a-0</text><text x="177" y="819" class="body red">Connection lost during the gRPC call</text>
+  <text x="77" y="858" class="smhead green">flows-a-1</text><text x="177" y="858" class="body">Same request retried</text><text x="552" y="858" class="label end green">amber 19</text>
+
+  <rect x="610" y="755" width="542" height="133" rx="8" class="shard"/>
+  <text x="628" y="784" class="label">Shard flows-b</text>
+  <text x="640" y="819" class="smhead green">flows-b-0</text><text x="740" y="819" class="body">First call succeeds</text><text x="1118" y="819" class="label end green">green 30</text>
+  <path d="M630 831H1132" stroke="#d0dedb"/>
+  <text x="640" y="858" class="smhead">flows-b-1</text><text x="740" y="858" class="small">Stays warm. Receives no RPC for this query.</text>
+
+  <path d="M318 889v16h282v15" class="query"/><path d="M879 889v16H600" fill="none" stroke="#345771" stroke-width="2.2"/>
+  <rect x="47" y="926" width="794" height="125" rx="8" fill="#e6f1f5" stroke="#a4c5d4"/>
+  <text x="67" y="957" class="label">Inside query pod 2</text>
+  <text x="67" y="987" class="smhead">Merge Top-K</text>
+  <text x="67" y="1011" class="small">One accepted list per shard.</text><text x="67" y="1032" class="small">A max-heap selects green, then amber.</text>
+  <path d="M382 1003h39" class="query"/>
+  <text x="446" y="987" class="smhead">Recheck PostgreSQL</text><text x="446" y="1011" class="small">Confirm the scope revision and the leases</text><text x="446" y="1032" class="small">of the two replicas that answered.</text>
+  <path d="M843 991h40" class="query"/>
+  <rect x="890" y="926" width="262" height="125" rx="8" fill="#105e5b"/>
+  <text x="914" y="957" class="smhead white">HTTP 200 to client</text>
+  <text x="914" y="990" class="label white">1. green</text><text x="1127" y="990" class="label end white">30</text>
+  <text x="914" y="1024" class="label white">2. amber</text><text x="1127" y="1024" class="label end white">19</text>
+</svg>
