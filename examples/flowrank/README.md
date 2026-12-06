@@ -209,6 +209,8 @@ The capacity figures in the [minute benchmark](../../docs/benchmarks.md) cover t
 
 Keep PostgreSQL history for at least the ranking horizon, and Kafka history long enough to bridge archive lag and the database scan. If PostgreSQL already contains your flow records, adapt `postgresArchive.restore` and archive rows together with matching Kafka partition offsets. With no offsets shared between the two systems, a timestamp-only handoff cannot identify overlapping or missing contributions.
 
+For a managed scope, `-mode init-topic -scope SCOPE -topic TOPIC -ownership-epoch EPOCH -broker BROKER` prepares the topic after schema setup and manifest staging. It checks the broker's partition count and retained range, preserves existing archive cursors and creates missing cursors at offset zero. Run it before starting workers when the archiver and worker deployments launch together. The Helm chart runs it automatically.
+
 The single-process archiver writes one transaction per sample to make the ownership of the cursor easy to inspect. For batched archival, insert an ordered batch and advance its partition cursor to the first unprocessed offset in the same transaction.
 
 ## Verify the handoff

@@ -76,7 +76,15 @@ func TestPostgresOwnershipArchiveAndLive(t *testing.T) {
 	moved := ownership.Manifest{Scope: topic, Epoch: 2, Topic: topic, Owners: []string{"b", "a"}}
 	back := old
 	back.Epoch = 3
-	_, err = a.initialize(ctx, bounds{0: {}, 1: {}})
+	if _, err := a.initialize(ctx, feedFixture{span: bounds{0: {}, 1: {first: 1, end: 3}}}); err == nil {
+		t.Fatal("bootstrapped a new archive with missing Kafka history")
+	}
+	var seeded int
+	check(db.QueryRowContext(ctx, "SELECT count(*) FROM flow_archive_cursors WHERE topic=$1", topic).Scan(&seeded))
+	if seeded != 0 {
+		t.Fatalf("failed bootstrap left %d partition cursors", seeded)
+	}
+	_, err = a.initialize(ctx, feedFixture{span: bounds{0: {}, 1: {}}})
 	check(err)
 	end := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return end }

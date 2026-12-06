@@ -1,0 +1,6 @@
+apiVersion: v2
+name: chronorank
+description: Highly available managed ChronoRank query gateways, archivers and ranking workers
+type: application
+version: 0.1.0
+home: https://github.com/abhijit-dev82/chronorank

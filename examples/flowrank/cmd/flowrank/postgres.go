@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -216,11 +217,7 @@ func scanArchived(rows *sql.Rows, apply func(sample) error) error {
 // after the archive reaches the broker fence captured when streaming starts.
 func (a postgresArchive) follow(ctx context.Context, src source, binding *workerOwnership, onReady func() error) error {
 	src = binding.source(src)
-	b, err := src.bounds(ctx)
-	if err != nil {
-		return err
-	}
-	next, err := a.initialize(ctx, b)
+	next, err := a.initialize(ctx, src)
 	if err != nil {
 		return err
 	}
@@ -233,20 +230,35 @@ func (a postgresArchive) follow(ctx context.Context, src source, binding *worker
 	}, onReady, nil, nil)
 }
 
-func (a postgresArchive) initialize(ctx context.Context, b bounds) (cursors, error) {
+// initialize takes a starting cursor snapshot before asking Kafka for its bounds.
+// A running archiver can advance during a deployment without making its cursor
+// appear ahead of a previously sampled Kafka end. Existing rows are never reset.
+func (a postgresArchive) initialize(ctx context.Context, src source) (cursors, error) {
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	for p := range b {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO flow_archive_cursors(topic,partition_id,next_offset) VALUES($1,$2,0) ON CONFLICT DO NOTHING`, a.topic, p); err != nil {
-			return nil, err
-		}
-	}
 	next, err := a.cursors(ctx, tx)
 	if err != nil {
 		return nil, err
+	}
+	b, err := src.bounds(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// New partitions must still be readable from zero. Insert in a common
+	// order when another initializer starts at the same time. A concurrent
+	// insert or append preserves its durable cursor; append deduplicates
+	// any offsets overlapping our captured starting position.
+	for _, p := range slices.Sorted(maps.Keys(b)) {
+		if _, exists := next[p]; exists {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO flow_archive_cursors(topic,partition_id,next_offset) VALUES($1,$2,0) ON CONFLICT DO NOTHING`, a.topic, p); err != nil {
+			return nil, err
+		}
+		next[p] = 0
 	}
 	if err := b.check(next); err != nil {
 		return nil, err

@@ -1,0 +1,46 @@
+# Build examples/ha/Dockerfile and publish the image or load it on each node.
+image:
+  repository: chronorank
+  tag: ha
+  pullPolicy: IfNotPresent
+
+# Pre-existing Secret with CHRONORANK_REGISTRY_DSN, FLOWRANK_DSN and
+# CHRONORANK_REGISTRY_TOKEN. Keep the registry on a writable PostgreSQL primary.
+credentials:
+  accessSecret: chronorank-access
+tls:
+  registrySecret: chronorank-registry-tls
+  workerSecret: chronorank-worker-tls
+  caConfigMap: chronorank-config   # ca.crt
+kafka:
+  broker: kafka:9092
+
+query:
+  replicas: 2
+  timeout: 10s
+  leaseTTL: 15s
+  resources: {}
+
+ranking:
+  replicasPerShard: 2
+  retention: 4h
+  periods: [5m, 15m, 30m, 1h, 4h]
+  scoreField: bytes                # numeric field in normalized JSON records
+  resources: {}
+archive:
+  resources: {}
+
+# Array index is the Kafka partition. Each distinct owner gets a StatefulSet.
+scopes:
+  - name: east
+    topic: east-metrics
+    epoch: 1
+    partitionOwners: [a, b, a, b]
+    # To warm a candidate alongside the current owners, add:
+    # stagedEpoch:
+    #   epoch: 2
+    #   partitionOwners: [a, b, c, b]
+  - name: west
+    topic: west-metrics
+    epoch: 1
+    partitionOwners: [d, c, d, c]

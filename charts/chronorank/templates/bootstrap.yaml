@@ -1,0 +1,110 @@
+{{- $plans := list }}
+{{- range $scope := .Values.scopes }}
+  {{- $epochs := list $scope }}
+  {{- $allowed := printf "%d" (int64 $scope.epoch) }}
+  {{- with $scope.stagedEpoch }}
+    {{- $epochs = append $epochs . }}
+    {{- $allowed = printf "%s,%d" $allowed (int64 .epoch) }}
+  {{- end }}
+  {{- range $epoch := $epochs }}
+    {{- $plans = append $plans (dict "scope" $scope "epoch" $epoch "allowed" $allowed) }}
+  {{- end }}
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "chronorank.release" . }}-bootstrap
+  labels:
+    {{- include "chronorank.appLabels" . | nindent 4 }}
+    app.kubernetes.io/component: bootstrap
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade,pre-rollback
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  template:
+    metadata:
+      annotations:
+        {{- range $i, $plan := $plans }}
+        chronorank.io/manifest-{{ $i }}: {{ include "chronorank.manifest" $plan | quote }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- include "chronorank.podSecurity" $ | nindent 6 }}
+      restartPolicy: Never
+      # Stage manifests sequentially. The hook never activates an epoch.
+      initContainers:
+        {{- range $i, $plan := $plans }}
+        - name: stage-{{ $i }}
+          image: {{ include "chronorank.image" $ }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          {{- include "chronorank.containerSecurity" $ | nindent 10 }}
+          command: ["/rankownership"]
+          args:
+            - "-action=stage"
+            - "-manifest=/manifests/{{ $i }}.json"
+            - "-allow-active-epochs={{ $plan.allowed }}"
+          env:
+            {{- include "chronorank.secretEnv" (dict "root" $ "key" "CHRONORANK_REGISTRY_DSN") | nindent 12 }}
+            {{- include "chronorank.caEnv" $ | nindent 12 }}
+          volumeMounts:
+            - name: manifests
+              mountPath: /manifests
+              readOnly: true
+            {{- include "chronorank.caMount" $ | nindent 12 }}
+        {{- end }}
+        - name: init-archive
+          image: {{ include "chronorank.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- include "chronorank.containerSecurity" $ | nindent 10 }}
+          command: ["/flowrank"]
+          args: ["-mode=init"]
+          env:
+            {{- include "chronorank.secretEnv" (dict "root" . "key" "FLOWRANK_DSN") | nindent 12 }}
+            {{- include "chronorank.caEnv" . | nindent 12 }}
+          volumeMounts:
+            {{- include "chronorank.caMount" . | nindent 12 }}
+      containers:
+        # Validate every Kafka topic and initialize its archive cursors before workers recover.
+        {{- range $i, $scope := .Values.scopes }}
+        - name: topic-{{ $i }}
+          image: {{ include "chronorank.image" $ }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          {{- include "chronorank.containerSecurity" $ | nindent 10 }}
+          command: ["/flowrank"]
+          args:
+            - "-mode=init-topic"
+            - {{ printf "-broker=%s" $.Values.kafka.broker | quote }}
+            - "-topic={{ $scope.topic }}"
+            - "-scope={{ $scope.name }}"
+            - "-ownership-epoch={{ int64 $scope.epoch }}"
+          env:
+            {{- include "chronorank.secretEnv" (dict "root" $ "key" "FLOWRANK_DSN") | nindent 12 }}
+            {{- include "chronorank.secretEnv" (dict "root" $ "key" "CHRONORANK_REGISTRY_DSN") | nindent 12 }}
+            {{- include "chronorank.caEnv" $ | nindent 12 }}
+          volumeMounts:
+            {{- include "chronorank.caMount" $ | nindent 12 }}
+        {{- end }}
+      volumes:
+        # Downward API files are present before Helm creates regular ConfigMaps.
+        - name: manifests
+          downwardAPI:
+            items:
+              {{- range $i, $_ := $plans }}
+              - path: {{ $i }}.json
+                fieldRef:
+                  fieldPath: metadata.annotations['chronorank.io/manifest-{{ $i }}']
+              {{- end }}
+        {{- include "chronorank.caVolume" . | nindent 8 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "chronorank.release" . }}-ownership
+  labels:
+    {{- include "chronorank.appLabels" . | nindent 4 }}
+    app.kubernetes.io/component: ownership
+data:
+  {{- range $plan := $plans }}
+  {{ $plan.scope.name }}-e{{ int64 $plan.epoch.epoch }}.json: {{ include "chronorank.manifest" $plan | quote }}
+  {{- end }}

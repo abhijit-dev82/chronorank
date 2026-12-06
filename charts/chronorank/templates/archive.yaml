@@ -1,0 +1,45 @@
+{{- range $scope := .Values.scopes }}
+{{- $labels := printf "%s\napp.kubernetes.io/component: archive\nchronorank.io/scope: %s" (include "chronorank.appLabels" $) (quote $scope.name) }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "chronorank.podBase" (printf "%s-%s-archive" (include "chronorank.release" $) $scope.name) }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- include "chronorank.podSecurity" $ | nindent 6 }}
+      containers:
+        - name: archive
+          image: {{ include "chronorank.image" $ }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          {{- include "chronorank.containerSecurity" $ | nindent 10 }}
+          command: ["/flowrank"]
+          args:
+            - "-mode=archive"
+            - "-scope={{ $scope.name }}"
+            - "-topic={{ $scope.topic }}"
+            - "-ownership-epoch={{ int64 $scope.epoch }}"
+            - {{ printf "-broker=%s" $.Values.kafka.broker | quote }}
+          env:
+            {{- include "chronorank.secretEnv" (dict "root" $ "key" "CHRONORANK_REGISTRY_DSN") | nindent 12 }}
+            {{- include "chronorank.secretEnv" (dict "root" $ "key" "FLOWRANK_DSN") | nindent 12 }}
+            {{- include "chronorank.caEnv" $ | nindent 12 }}
+          resources:
+            {{- toYaml $.Values.archive.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "chronorank.caMount" $ | nindent 12 }}
+      volumes:
+        {{- include "chronorank.caVolume" $ | nindent 8 }}
+{{- end }}

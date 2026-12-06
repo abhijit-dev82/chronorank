@@ -11,20 +11,26 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 
 	"github.com/abhijit-dev82/chronorank/services/ownership"
 	_ "github.com/lib/pq"
 )
 
 func readJSON(path string, v any) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
+	var src io.Reader = os.Stdin
+	if path != "-" {
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		src = f
 	}
-	defer f.Close()
-	d := json.NewDecoder(f)
+	d := json.NewDecoder(src)
 	d.DisallowUnknownFields()
-	if err = d.Decode(v); err != nil {
+	if err := d.Decode(v); err != nil {
 		return err
 	}
 	if d.Decode(new(any)) != io.EOF {
@@ -35,12 +41,26 @@ func readJSON(path string, v any) error {
 
 func run(ctx context.Context) error {
 	mode := flag.String("action", "", "stage, activate, or show")
-	file := flag.String("manifest", "", "JSON ownership manifest (stage)")
+	file := flag.String("manifest", "", "JSON ownership manifest (stage; '-' reads stdin)")
 	scope := flag.String("scope", "", "scope to activate or show")
 	epoch := flag.Int64("epoch", 0, "staged epoch to activate")
 	expected := flag.Int64("expected", 0, "expected active epoch (zero for first activation)")
-	barrier := flag.String("cut", "", "JSON file of exclusive offsets by physical partition")
+	barrier := flag.String("cut", "", "JSON file of exclusive offsets by physical partition ('-' reads stdin)")
+	var allowed []int64
+	flag.Func("allow-active-epochs", "comma-separated serving epochs retained by this deployment (stage only)", func(s string) error {
+		for _, field := range strings.Split(s, ",") {
+			n, err := strconv.ParseInt(strings.TrimSpace(field), 10, 64)
+			if err != nil || n < 1 {
+				return errors.New("expected a comma-separated list of positive epochs")
+			}
+			allowed = append(allowed, n)
+		}
+		return nil
+	})
 	flag.Parse()
+	if allowed != nil && *mode != "stage" {
+		return errors.New("-allow-active-epochs applies only to stage")
+	}
 	dsn := os.Getenv("CHRONORANK_REGISTRY_DSN")
 	if dsn == "" {
 		return errors.New("CHRONORANK_REGISTRY_DSN is required")
@@ -59,7 +79,7 @@ func run(ctx context.Context) error {
 		if err = readJSON(*file, &m); err != nil {
 			return err
 		}
-		return ownership.Stage(ctx, db, m)
+		return ownership.StageIfActive(ctx, db, m, allowed)
 	case "activate":
 		var cut ownership.Cut
 		if err = readJSON(*barrier, &cut); err != nil {

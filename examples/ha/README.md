@@ -6,6 +6,10 @@ Run two query pods and two independently warmed workers for each logical shard. 
 
 [Open the millisecond query and recovery diagram](../../docs/ha-query.svg) · [Set up partition ownership](../../services/ownership/README.md) · [Issue certified v2 queries](../../docs/certified-queries.md) · [Follow a sample through the rings](../../docs/ring-ranking.svg)
 
+## Deploy managed v2 with Helm
+
+The chart deploys the two-scope topology above, including the query pods, two replicas per logical owner and an archiver for each scope. Its walkthrough covers activating ownership, publishing a certified read and moving partitions across epochs. [Installation and cutover](../../charts/chronorank/README.md)
+
 ## Legacy v1 Kubernetes example
 
 The manifests and smoke test below use `/v1/top` and a dedicated Kafka topic per logical shard.

@@ -1,0 +1,82 @@
+{{- $labels := printf "%s\napp.kubernetes.io/component: query" (include "chronorank.appLabels" .) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "chronorank.release" . }}-query
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  replicas: {{ .Values.query.replicas }}
+  selector:
+    matchLabels:
+      {{- $labels | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- include "chronorank.podSecurity" $ | nindent 6 }}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  {{- $labels | nindent 18 }}
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: query
+          image: {{ include "chronorank.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- include "chronorank.containerSecurity" $ | nindent 10 }}
+          command: ["/rankquery"]
+          args:
+            - "-listen=:8090"
+            - "-registry-listen=:9090"
+            - "-registry-backend=postgres"
+            - "-registry-cert=/tls/tls.crt"
+            - "-registry-key=/tls/tls.key"
+            - {{ printf "-lease-ttl=%s" .Values.query.leaseTTL | quote }}
+            - {{ printf "-timeout=%s" .Values.query.timeout | quote }}
+          env:
+            {{- include "chronorank.secretEnv" (dict "root" . "key" "CHRONORANK_REGISTRY_DSN") | nindent 12 }}
+            {{- include "chronorank.secretEnv" (dict "root" . "key" "CHRONORANK_REGISTRY_TOKEN") | nindent 12 }}
+            {{- include "chronorank.caEnv" . | nindent 12 }}
+          ports:
+            - {name: http, containerPort: 8090}
+            - {name: registry-grpc, containerPort: 9090}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 3
+            timeoutSeconds: 2
+          resources:
+            {{- toYaml .Values.query.resources | nindent 12 }}
+          volumeMounts:
+            - {name: tls, mountPath: /tls, readOnly: true}
+            - {name: manifests, mountPath: /manifests, readOnly: true}
+            {{- include "chronorank.caMount" . | nindent 12 }}
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ .Values.tls.registrySecret | quote }}
+        - name: manifests
+          configMap:
+            name: {{ include "chronorank.release" . }}-ownership
+        {{- include "chronorank.caVolume" . | nindent 8 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "chronorank.release" . }}-query
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- $labels | nindent 6 }}

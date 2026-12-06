@@ -130,7 +130,7 @@ func TestPostgresPinnedArchiveAcrossReplacement(t *testing.T) {
 		_, _ = db.Exec("DELETE FROM flow_archive_cursors WHERE topic=$1", topic)
 	}()
 	a := postgresArchive{db: db, topic: topic}
-	if _, err = a.initialize(ctx, bounds{0: {first: 0, end: 0}}); err != nil {
+	if _, err = a.initialize(ctx, feedFixture{span: bounds{0: {first: 0, end: 0}}}); err != nil {
 		t.Fatal(err)
 	}
 	end := time.Now().UTC().Truncate(time.Minute)

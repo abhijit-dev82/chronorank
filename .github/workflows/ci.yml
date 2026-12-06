@@ -37,7 +37,7 @@ jobs:
   recovery:
     name: PostgreSQL and Kafka recovery
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: examples/flowrank
@@ -65,6 +65,9 @@ jobs:
         run: |
           docker build -t chronorank:ha -f examples/ha/Dockerfile .
           bash examples/ha/test-kubernetes.sh
+      - name: Verify managed v2 Helm chart and two-scope pinned reads through worker failover
+        working-directory: .
+        run: bash examples/ha/test-helm.sh
       - if: failure()
         run: docker compose logs
       - if: always()

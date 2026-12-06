@@ -1,3 +1,7 @@
+-- Multiple Helm releases can bootstrap their scopes in the same archive.
+-- flowrank runs this SQL batch in a single PostgreSQL transaction.
+SELECT pg_advisory_xact_lock(617491880018::bigint);
+
 CREATE TABLE IF NOT EXISTS flow_archive_cursors (
     topic text NOT NULL,
     partition_id integer NOT NULL CHECK (partition_id >= 0),

@@ -19,6 +19,7 @@ Applications import `github.com/abhijit-dev82/chronorank/pkg/chronorank`. The pu
 | [internal/topk](internal/topk) and [internal/score](internal/score) | Heap selection, sorted shard merging and shared aggregation rules |
 | [services/cmd/rankquery](services/cmd/rankquery) | HTTP query gateway with a [gRPC worker API](services/api/worker/v1) |
 | [examples/flowrank/cmd/flowrank](examples/flowrank/cmd/flowrank) | Kafka/PostgreSQL worker command in the [example module](examples/flowrank) |
+| [charts/chronorank](charts/chronorank) | Managed v2 Helm deployment with two scopes, warm shard replicas and a shared query service |
 | [cmd/benchmarks](cmd/benchmarks) | Executable benchmarks for sizing the minute ranker and raw engine |
 | [internal/benchmarks/redis](internal/benchmarks/redis) | Optional comparison with Redis sorted sets |
 | [docs](docs) | [Architecture diagrams](docs/architecture.md), [engine evaluation](docs/evaluation.md) and [benchmark results](docs/benchmarks.md) |

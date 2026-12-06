@@ -68,6 +68,14 @@ func lockScope(ctx context.Context, tx *sql.Tx, scope string) error {
 // Stage persists an immutable manifest. Topic and partition count stay fixed
 // across epochs so replacement workers can replay the same retained input.
 func Stage(ctx context.Context, db *sql.DB, m Manifest) error {
+	return StageIfActive(ctx, db, m, nil)
+}
+
+// StageIfActive also checks the active epoch under the scope's cutover lock.
+// A release can list every epoch it will keep serving to detect a premature
+// promotion or rollback. An unactivated scope is always eligible. A nil list
+// skips this check, preserving the ordinary Stage behavior.
+func StageIfActive(ctx context.Context, db *sql.DB, m Manifest, allowed []int64) error {
 	if err := m.Validate(); err != nil {
 		return err
 	}
@@ -82,7 +90,18 @@ func Stage(ctx context.Context, db *sql.DB, m Manifest) error {
 	if _, err = tx.ExecContext(ctx, "INSERT INTO chronorank_ownership.scopes(scope) VALUES($1) ON CONFLICT DO NOTHING", m.Scope); err != nil {
 		return err
 	}
-	last, err := load(ctx, tx, selectManifest+"WHERE e.scope=$1 ORDER BY e.epoch DESC LIMIT 1", m.Scope)
+	if allowed != nil {
+		var active int64
+		if err := tx.QueryRowContext(ctx, "SELECT active_epoch FROM chronorank_ownership.scopes WHERE scope=$1", m.Scope).Scan(&active); err != nil {
+			return err
+		}
+		if active != 0 && !slices.Contains(allowed, active) {
+			return fmt.Errorf("scope %q is serving epoch %d, outside the retained epochs %v", m.Scope, active, allowed)
+		}
+	}
+	// Prefer the requested immutable row, even if a newer epoch was staged.
+	// For a new epoch the latest row is the reference for source continuity.
+	last, err := load(ctx, tx, selectManifest+"WHERE e.scope=$1 ORDER BY (e.epoch=$2) DESC, e.epoch DESC LIMIT 1", m.Scope, m.Epoch)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:

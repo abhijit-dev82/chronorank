@@ -75,7 +75,21 @@ func TestOwnershipMoveCrashAndRollback(t *testing.T) {
 	next := old
 	next.Epoch = 2
 	next.Owners = []string{"c", "b", "a"}
+	if err := ownership.StageIfActive(ctx, db, next, []int64{2}); err == nil {
+		t.Fatal("staged replacement from a release that drops the serving epoch")
+	}
+	if _, err := ownership.At(ctx, db, scope, 2); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("rejected release left a staged manifest", err)
+	}
+	check(ownership.StageIfActive(ctx, db, next, []int64{1, 2}))
 	check(ownership.Stage(ctx, db, next))
+	check(ownership.StageIfActive(ctx, db, old, []int64{1, 2}))
+	expectActive(old)
+	differentOld := old
+	differentOld.Owners = next.Owners
+	if err := ownership.Stage(ctx, db, differentOld); err == nil {
+		t.Fatal("changed an immutable older manifest")
+	}
 	changed := next
 	changed.Owners = []string{"b", "b", "a"}
 	if err := ownership.Stage(ctx, db, changed); err == nil {
@@ -101,6 +115,9 @@ func TestOwnershipMoveCrashAndRollback(t *testing.T) {
 	publish(next, "c", "sibling", advanced)
 	check(ownership.Activate(ctx, db, scope, 1, 2, cut))
 	expectActive(next)
+	if err := ownership.StageIfActive(ctx, db, old, []int64{1}); err == nil {
+		t.Fatal("reconciled an old-only release after cutover")
+	}
 	for _, proof := range []ownership.Cut{{0: 4, 1: 14, 2: 0}, {0: 11, 1: 8, 2: 2}} {
 		tx, err := db.BeginTx(ctx, nil)
 		check(err)

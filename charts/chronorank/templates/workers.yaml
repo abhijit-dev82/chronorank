@@ -1,0 +1,101 @@
+{{- range $scope := .Values.scopes }}
+{{- $epochs := list $scope }}
+{{- with $scope.stagedEpoch }}{{ $epochs = append $epochs . }}{{ end }}
+{{- range $epoch := $epochs }}
+{{- range $owner := uniq $epoch.partitionOwners }}
+{{- $name := include "chronorank.podBase" (printf "%s-%s-e%d-%s" (include "chronorank.release" $) $scope.name (int64 $epoch.epoch) $owner) }}
+{{- $labels := printf "%s\napp.kubernetes.io/component: worker\nchronorank.io/scope: %s\nchronorank.io/epoch: \"%d\"\nchronorank.io/shard: %s" (include "chronorank.appLabels" $) (quote $scope.name) (int64 $epoch.epoch) (quote $owner) }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  serviceName: {{ include "chronorank.release" $ }}-workers
+  replicas: {{ $.Values.ranking.replicasPerShard }}
+  podManagementPolicy: OrderedReady
+  minReadySeconds: 5
+  updateStrategy: {type: RollingUpdate}
+  selector:
+    matchLabels:
+      {{- $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- include "chronorank.podSecurity" $ | nindent 6 }}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  {{- $labels | nindent 18 }}
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: worker
+          image: {{ include "chronorank.image" $ }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          {{- include "chronorank.containerSecurity" $ | nindent 10 }}
+          command: ["/flowrank"]
+          args:
+            - "-mode=serve"
+            - "-scope={{ $scope.name }}"
+            - "-topic={{ $scope.topic }}"
+            - "-ownership-epoch={{ int64 $epoch.epoch }}"
+            - "-shard-id={{ $owner }}"
+            - "-replica-id=$(POD_NAME)"
+            - {{ printf "-broker=%s" $.Values.kafka.broker | quote }}
+            - "-engine=minute"
+            - {{ printf "-retention=%s" $.Values.ranking.retention | quote }}
+            - {{ printf "-periods=%s" (join "," $.Values.ranking.periods) | quote }}
+            - {{ printf "-score-field=%s" $.Values.ranking.scoreField | quote }}
+            - "-listen=:8080"
+            - "-grpc-listen=:9091"
+            - "-grpc-cert=/tls/tls.crt"
+            - "-grpc-key=/tls/tls.key"
+            - "-registry=grpcs://{{ include "chronorank.release" $ }}-registry:9090"
+            - "-advertise=grpcs://$(POD_NAME).{{ include "chronorank.release" $ }}-workers:9091"
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef: {fieldPath: metadata.name}
+            {{- include "chronorank.secretEnv" (dict "root" $ "key" "CHRONORANK_REGISTRY_DSN") | nindent 12 }}
+            {{- include "chronorank.secretEnv" (dict "root" $ "key" "FLOWRANK_DSN") | nindent 12 }}
+            {{- include "chronorank.secretEnv" (dict "root" $ "key" "CHRONORANK_REGISTRY_TOKEN") | nindent 12 }}
+            {{- include "chronorank.caEnv" $ | nindent 12 }}
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: worker-grpc, containerPort: 9091}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 3
+            timeoutSeconds: 2
+          resources:
+            {{- toYaml $.Values.ranking.resources | nindent 12 }}
+          volumeMounts:
+            - {name: tls, mountPath: /tls, readOnly: true}
+            {{- include "chronorank.caMount" $ | nindent 12 }}
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ $.Values.tls.workerSecret | quote }}
+        {{- include "chronorank.caVolume" $ | nindent 8 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- $labels | nindent 6 }}
+{{- end }}
+{{- end }}
+{{- end }}

@@ -119,7 +119,7 @@ func TestPostgresCertifiedHTTPMillisecondIntervals(t *testing.T) {
 		_, _ = db.Exec("DELETE FROM flow_rank_checkpoints WHERE layout=$1", layout)
 	}()
 	a := postgresArchive{db: db, topic: topic}
-	_, err = a.initialize(ctx, bounds{0: {first: 0, end: 0}})
+	_, err = a.initialize(ctx, feedFixture{span: bounds{0: {first: 0, end: 0}}})
 	must(err)
 
 	base := time.Date(2025, 1, 2, 10, 0, 0, 0, time.UTC)

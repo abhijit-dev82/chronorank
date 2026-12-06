@@ -24,7 +24,7 @@ import (
 var schema string
 
 func run(ctx context.Context) error {
-	mode := flag.String("mode", "serve", "init, archive, or serve")
+	mode := flag.String("mode", "serve", "init, init-topic, archive, or serve")
 	broker := flag.String("broker", "127.0.0.1:9092", "Kafka bootstrap address")
 	topic := flag.String("topic", "normalized-flows", "fixed Kafka input topic")
 	listen := flag.String("listen", "127.0.0.1:8080", "worker HTTP listen address")
@@ -51,8 +51,8 @@ func run(ctx context.Context) error {
 	messageName := flag.String("proto-message", "", "fully qualified protobuf message name (protobuf serving)")
 	flag.Parse()
 	identity := workerIdentity{scope: *scope, shardID: *shardID, replicaID: *replicaID}
-	if *epoch < 0 || (*epoch > 0 && *mode != "serve" && *mode != "archive") {
-		return errors.New("-ownership-epoch requires a positive epoch in serve or archive mode")
+	if *epoch < 0 || (*epoch > 0 && *mode != "serve" && *mode != "archive" && *mode != "init-topic") {
+		return errors.New("-ownership-epoch requires a positive epoch in serve, archive, or init-topic mode")
 	}
 	if *mode != "serve" && (*registry != "" || *shardID != "" || *replicaID != "" || *advertise != "") {
 		return fmt.Errorf("worker registration flags require -mode serve")
@@ -74,13 +74,20 @@ func run(ctx context.Context) error {
 	case "init":
 		_, err := db.ExecContext(ctx, schema)
 		return err
-	case "archive":
+	case "archive", "init-topic":
 		binding, err := bindOwnership(ctx, os.Getenv("CHRONORANK_REGISTRY_DSN"), identity, *topic, *epoch, false)
 		if err != nil {
 			return err
 		}
 		if binding != nil {
 			defer binding.db.Close()
+		}
+		if *mode == "init-topic" {
+			if binding == nil {
+				return errors.New("init-topic requires a staged scope and ownership epoch")
+			}
+			_, err := a.initialize(ctx, binding.source(f))
+			return err
 		}
 		return a.follow(ctx, f, binding, nil)
 	case "serve":

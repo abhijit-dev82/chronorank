@@ -89,11 +89,7 @@ func checkMetricHandoff(t *testing.T, ctx context.Context, db *sql.DB, broker, f
 	feed := kafkaFeed{broker, topic, format}
 	a := postgresArchive{db, topic}
 	produce(record(now.Add(-3*time.Minute), "alpha", 40, 8))
-	b, err := feed.bounds(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	start, err := a.initialize(ctx, b)
+	start, err := a.initialize(ctx, feed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,6 +106,11 @@ func checkMetricHandoff(t *testing.T, ctx context.Context, db *sql.DB, broker, f
 	}
 	if err = a.append(ctx, d.msg); err != nil {
 		t.Fatal(err)
+	}
+	// Re-running topic bootstrap after writes must preserve the durable position.
+	restarted, err := a.initialize(ctx, feed)
+	if err != nil || restarted[d.msg.partition] != d.msg.offset+1 {
+		t.Fatalf("cursor after reinitialization: %v, %v", restarted, err)
 	}
 	// Commit another archive row after restore has acquired its snapshot.
 	// It must be visible through the Kafka tail exactly once.
@@ -199,7 +200,7 @@ func TestPostgresMetadataReplay(t *testing.T) {
 	for _, format := range []string{"json", "protobuf"} {
 		t.Run(format, func(t *testing.T) {
 			a := postgresArchive{db, fmt.Sprintf("meta-%s-%d", format, time.Now().UnixNano())}
-			if _, err := a.initialize(ctx, bounds{0: {0, 1}}); err != nil {
+			if _, err := a.initialize(ctx, feedFixture{span: bounds{0: {0, 1}}}); err != nil {
 				t.Fatal(err)
 			}
 			fields := []byte(`{"port":123,"flags":["input","active"]}`)

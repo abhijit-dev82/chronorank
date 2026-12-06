@@ -1,0 +1,50 @@
+{{- include "chronorank.validate" . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "chronorank.release" . }}-query
+  labels:
+    {{- include "chronorank.appLabels" . | nindent 4 }}
+    app.kubernetes.io/component: query
+spec:
+  selector:
+    {{- include "chronorank.appLabels" . | nindent 4 }}
+    app.kubernetes.io/component: query
+  ports:
+    - name: http
+      port: 8090
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "chronorank.release" . }}-registry
+  labels:
+    {{- include "chronorank.appLabels" . | nindent 4 }}
+    app.kubernetes.io/component: query
+spec:
+  selector:
+    {{- include "chronorank.appLabels" . | nindent 4 }}
+    app.kubernetes.io/component: query
+  ports:
+    - name: registry-grpc
+      port: 9090
+      targetPort: registry-grpc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "chronorank.release" . }}-workers
+  labels:
+    {{- include "chronorank.appLabels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "chronorank.appLabels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+  ports:
+    - name: worker-grpc
+      port: 9091
+      targetPort: worker-grpc
