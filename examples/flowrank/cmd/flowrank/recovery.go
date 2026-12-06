@@ -21,7 +21,13 @@ type sample struct {
 	payload   []byte
 }
 
+// The example archive stores UTC nanoseconds in a PostgreSQL bigint.
+func fitsArchiveTime(t time.Time) bool { return time.Unix(0, t.UnixNano()).Equal(t) }
+
 func (s sample) validate() error {
+	if !fitsArchiveTime(s.At) {
+		return errors.New("event time exceeds archive nanosecond range")
+	}
 	if s.payload == nil {
 		return errors.New("metric payload is null")
 	}

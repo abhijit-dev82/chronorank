@@ -221,7 +221,7 @@ func (x *RetireRequest) GetInstanceId() string {
 
 type TopKRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Exclusive end of the requested window, pinned to a UTC minute boundary.
+	// Exclusive end. Minute-aligned for window_minutes, millisecond-aligned for start.
 	End           *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=end,proto3" json:"end,omitempty"`
 	WindowMinutes int64                  `protobuf:"varint,2,opt,name=window_minutes,json=windowMinutes,proto3" json:"window_minutes,omitempty"`
 	K             uint32                 `protobuf:"varint,3,opt,name=k,proto3" json:"k,omitempty"`
@@ -233,7 +233,10 @@ type TopKRequest struct {
 	Revision       string `protobuf:"bytes,6,opt,name=revision,proto3" json:"revision,omitempty"`
 	OwnershipEpoch int64  `protobuf:"varint,7,opt,name=ownership_epoch,json=ownershipEpoch,proto3" json:"ownership_epoch,omitempty"`
 	// Presence selects exact lookup, including keys below the Top-K cutoff.
-	PointKey      *string `protobuf:"bytes,8,opt,name=point_key,json=pointKey,proto3,oneof" json:"point_key,omitempty"`
+	PointKey *string `protobuf:"bytes,8,opt,name=point_key,json=pointKey,proto3,oneof" json:"point_key,omitempty"`
+	// Inclusive start of an exact certified interval. Requires end and revision;
+	// window_minutes must be zero. Both bounds must be millisecond-aligned.
+	Start         *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=start,proto3" json:"start,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -324,6 +327,13 @@ func (x *TopKRequest) GetPointKey() string {
 	return ""
 }
 
+func (x *TopKRequest) GetStart() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Start
+	}
+	return nil
+}
+
 type TopKResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Publication used to rank all entries; must match the request end.
@@ -340,7 +350,10 @@ type TopKResponse struct {
 	Revision       string `protobuf:"bytes,8,opt,name=revision,proto3" json:"revision,omitempty"`
 	OwnershipEpoch int64  `protobuf:"varint,9,opt,name=ownership_epoch,json=ownershipEpoch,proto3" json:"ownership_epoch,omitempty"`
 	// True only after the certified interval and source offsets have been verified.
-	Complete      bool `protobuf:"varint,10,opt,name=complete,proto3" json:"complete,omitempty"`
+	Complete bool `protobuf:"varint,10,opt,name=complete,proto3" json:"complete,omitempty"`
+	// Echo of the inclusive start for exact requests. Together with as_of and
+	// revision this proves the replica understood the requested interval.
+	Start         *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=start,proto3" json:"start,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -445,6 +458,13 @@ func (x *TopKResponse) GetComplete() bool {
 	return false
 }
 
+func (x *TopKResponse) GetStart() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Start
+	}
+	return nil
+}
+
 type RankEntry struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Presence lets the gateway distinguish an omitted value from "" or zero.
@@ -528,7 +548,7 @@ const file_api_worker_v1_worker_proto_rawDesc = "" +
 	"\x05scope\x18\x01 \x01(\tR\x05scope\x12\x19\n" +
 	"\bshard_id\x18\x02 \x01(\tR\ashardId\x12\x1f\n" +
 	"\vinstance_id\x18\x03 \x01(\tR\n" +
-	"instanceId\"\xa3\x02\n" +
+	"instanceId\"\xd5\x02\n" +
 	"\vTopKRequest\x12,\n" +
 	"\x03end\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x03end\x12%\n" +
 	"\x0ewindow_minutes\x18\x02 \x01(\x03R\rwindowMinutes\x12\f\n" +
@@ -537,10 +557,11 @@ const file_api_worker_v1_worker_proto_rawDesc = "" +
 	"\x05scope\x18\x05 \x01(\tR\x05scope\x12\x1a\n" +
 	"\brevision\x18\x06 \x01(\tR\brevision\x12'\n" +
 	"\x0fownership_epoch\x18\a \x01(\x03R\x0eownershipEpoch\x12 \n" +
-	"\tpoint_key\x18\b \x01(\tH\x01R\bpointKey\x88\x01\x01B\t\n" +
+	"\tpoint_key\x18\b \x01(\tH\x01R\bpointKey\x88\x01\x01\x120\n" +
+	"\x05start\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\x05startB\t\n" +
 	"\a_tenantB\f\n" +
 	"\n" +
-	"_point_key\"\xe9\x02\n" +
+	"_point_key\"\x9b\x03\n" +
 	"\fTopKResponse\x12/\n" +
 	"\x05as_of\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x04asOf\x12\x1b\n" +
 	"\tmetric_id\x18\x02 \x01(\tR\bmetricId\x129\n" +
@@ -554,7 +575,8 @@ const file_api_worker_v1_worker_proto_rawDesc = "" +
 	"\brevision\x18\b \x01(\tR\brevision\x12'\n" +
 	"\x0fownership_epoch\x18\t \x01(\x03R\x0eownershipEpoch\x12\x1a\n" +
 	"\bcomplete\x18\n" +
-	" \x01(\bR\bcomplete\"t\n" +
+	" \x01(\bR\bcomplete\x120\n" +
+	"\x05start\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\x05start\"t\n" +
 	"\tRankEntry\x12\x15\n" +
 	"\x03key\x18\x01 \x01(\tH\x00R\x03key\x88\x01\x01\x12\x19\n" +
 	"\x05score\x18\x02 \x01(\x03H\x01R\x05score\x88\x01\x01\x12#\n" +
@@ -592,19 +614,21 @@ var file_api_worker_v1_worker_proto_goTypes = []any{
 }
 var file_api_worker_v1_worker_proto_depIdxs = []int32{
 	6, // 0: chronorank.worker.v1.TopKRequest.end:type_name -> google.protobuf.Timestamp
-	6, // 1: chronorank.worker.v1.TopKResponse.as_of:type_name -> google.protobuf.Timestamp
-	5, // 2: chronorank.worker.v1.TopKResponse.entries:type_name -> chronorank.worker.v1.RankEntry
-	3, // 3: chronorank.worker.v1.RankingWorker.TopK:input_type -> chronorank.worker.v1.TopKRequest
-	0, // 4: chronorank.worker.v1.ShardRegistry.Heartbeat:input_type -> chronorank.worker.v1.HeartbeatRequest
-	2, // 5: chronorank.worker.v1.ShardRegistry.Retire:input_type -> chronorank.worker.v1.RetireRequest
-	4, // 6: chronorank.worker.v1.RankingWorker.TopK:output_type -> chronorank.worker.v1.TopKResponse
-	1, // 7: chronorank.worker.v1.ShardRegistry.Heartbeat:output_type -> chronorank.worker.v1.HeartbeatResponse
-	7, // 8: chronorank.worker.v1.ShardRegistry.Retire:output_type -> google.protobuf.Empty
-	6, // [6:9] is the sub-list for method output_type
-	3, // [3:6] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	6, // 1: chronorank.worker.v1.TopKRequest.start:type_name -> google.protobuf.Timestamp
+	6, // 2: chronorank.worker.v1.TopKResponse.as_of:type_name -> google.protobuf.Timestamp
+	5, // 3: chronorank.worker.v1.TopKResponse.entries:type_name -> chronorank.worker.v1.RankEntry
+	6, // 4: chronorank.worker.v1.TopKResponse.start:type_name -> google.protobuf.Timestamp
+	3, // 5: chronorank.worker.v1.RankingWorker.TopK:input_type -> chronorank.worker.v1.TopKRequest
+	0, // 6: chronorank.worker.v1.ShardRegistry.Heartbeat:input_type -> chronorank.worker.v1.HeartbeatRequest
+	2, // 7: chronorank.worker.v1.ShardRegistry.Retire:input_type -> chronorank.worker.v1.RetireRequest
+	4, // 8: chronorank.worker.v1.RankingWorker.TopK:output_type -> chronorank.worker.v1.TopKResponse
+	1, // 9: chronorank.worker.v1.ShardRegistry.Heartbeat:output_type -> chronorank.worker.v1.HeartbeatResponse
+	7, // 10: chronorank.worker.v1.ShardRegistry.Retire:output_type -> google.protobuf.Empty
+	8, // [8:11] is the sub-list for method output_type
+	5, // [5:8] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_api_worker_v1_worker_proto_init() }

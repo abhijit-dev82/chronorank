@@ -113,7 +113,7 @@ func TestMinuteCheckpointValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	version := slices.Clone(valid)
-	version[5]++
+	version[5] = 255 // unsupported by both the minute and millisecond readers
 	if _, _, err := RestoreMinuteRanker[float64](bytes.NewReader(version)); !errors.Is(err, ErrCheckpointVersion) {
 		t.Fatal(err)
 	}

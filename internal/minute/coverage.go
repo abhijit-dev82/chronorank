@@ -27,7 +27,13 @@ func (v View[T, S]) Watermark() (time.Time, bool) {
 }
 
 func (v View[T, S]) validateRange(start, end time.Time) error {
-	if start.Unix()%60 != 0 || start.Nanosecond() != 0 || end.Unix()%60 != 0 || end.Nanosecond() != 0 || start.After(end) {
+	aligned := func(t time.Time) bool {
+		if v.g != nil && v.g.milliseconds {
+			return t.Nanosecond()%int(time.Millisecond) == 0
+		}
+		return t.Unix()%60 == 0 && t.Nanosecond() == 0
+	}
+	if !aligned(start) || !aligned(end) || start.After(end) {
 		return score.ErrPeriod
 	}
 	if v.Revision() == 0 {

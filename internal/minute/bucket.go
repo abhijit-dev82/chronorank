@@ -13,8 +13,9 @@ type labels map[string]map[string]metadata.Object
 // A bucketData contains one minute's absolute aggregates, optionally with
 // metadata. A detached bucket is immutable, including its nested maps.
 type bucketData[T score.Score] struct {
-	scores bucket[T]
-	labels labels
+	scores  bucket[T]
+	labels  labels
+	samples samples[T]
 }
 
 type writerBucket[T score.Score] struct {
@@ -49,7 +50,10 @@ func (b *writerBucket[T]) write(group, key string, value T, label metadata.Objec
 		return false, false
 	}
 	if b.pending == nil {
-		b.pending = &bucketData[T]{scores: make(bucket[T])}
+		b.pending = new(bucketData[T])
+	}
+	if b.pending.scores == nil {
+		b.pending.scores = make(bucket[T])
 	}
 	values := b.pending.scores[group]
 	if values == nil {
@@ -81,7 +85,7 @@ func mergeBucket[T score.Score](base, patch *bucketData[T]) *bucketData[T] {
 	if base == nil {
 		return patch
 	}
-	return &bucketData[T]{scores: mergeGroups(base.scores, patch.scores), labels: mergeGroups(base.labels, patch.labels)}
+	return &bucketData[T]{scores: mergeGroups(base.scores, patch.scores), labels: mergeGroups(base.labels, patch.labels), samples: mergeSamples(base.samples, patch.samples)}
 }
 
 func mergeGroups[M ~map[string]map[string]V, V any](base, patch M) M {

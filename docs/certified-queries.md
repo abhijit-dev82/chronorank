@@ -29,13 +29,24 @@ curl -G http://localhost:8090/v2/point --data-urlencode scope=fabric \
   --data-urlencode window=15m --data-urlencode key=flow-17
 ```
 
-Both endpoints accept an optional minute-aligned RFC3339 `end`, defaulting to the certificate's exclusive end. An omitted `group` selects the all-groups rollup. Each successful response includes `revision`, `ownership_epoch`, `complete`, `watermark`, `start`, `as_of` and sorted `entries` with metadata. Point responses also include `found`. A covered empty interval has an empty board. A covered absent key has `found:false`. An observed zero has `found:true` and a score of zero. Exact lookup also returns observed keys below the Top-K cutoff.
+Both endpoints accept either a whole-minute `window` with an optional minute-aligned `end`, or explicit RFC3339 `start` and `end`. In the first form the end defaults to the certificate's exclusive end. In the second, both instants must fall on millisecond boundaries and start must precede end. Combining `start` with `window`, omitting the matching end, or supplying finer bounds returns HTTP 400. UTC offsets are accepted and responses use UTC.
+
+```sh
+curl -G http://localhost:8090/v2/top --data-urlencode scope=fabric \
+  --data-urlencode revision="$revision" --data-urlencode group=tenant-11 \
+  --data-urlencode start=2026-12-06T10:00:05.250Z \
+  --data-urlencode end=2026-12-06T10:15:05.250Z --data-urlencode k=10
+```
+
+The interval includes events at `start` and excludes events at `end`. A one-millisecond query includes all observations in that millisecond. An omitted `group` selects the all-groups rollup. Each successful response includes `revision`, `ownership_epoch`, `complete`, `watermark`, `start`, `end`, `as_of` (the same exclusive end) and sorted `entries` with metadata. Point responses also include `found`. A covered empty interval has an empty board. A covered absent key has `found:false`. An observed zero has `found:true` and a score of zero. Exact lookup also returns observed keys below the Top-K cutoff.
+
+During a rolling upgrade, workers must echo the explicit bounds and the requested revision before the gateway accepts their contribution. The gateway retries a second registered replica of the same shard if available. An exact query that reaches only minute-only replicas returns HTTP 409. Existing minute-window requests remain available on those replicas. Certificate start and end still identify minute-aligned archive coverage. The source watermark must cover the query's exact exclusive end.
 
 | HTTP | Meaning |
 | --- | --- |
 | 400 | Malformed query parameters. |
 | 404 | Unknown revision for this scope. |
-| 409 | The watermark or source cut cannot cover the query, the epoch has changed, or a legacy query targeted a managed scope. |
+| 409 | The interval lacks coverage, a worker cannot certify the requested precision, the epoch changed, or a legacy query targeted a managed scope. |
 | 410 | The revision expired or the interval predates retained history. |
 | 429 | The gateway already admitted 32 concurrent requests. |
 | 502 | A worker returned invalid data, an incompatible projection or the wrong owner. |
@@ -50,8 +61,6 @@ Each gateway allows eight active worker calls across callers. Waiting calls rece
 
 ## Cold and warm worker reads
 
-Each managed worker caches two immutable minute views. On a cache miss it reads the certificate, checks its manifest and projection, and replays the exact archived offset vector from a repeatable-read transaction. Kafka and the live ranker can advance during the replay. The worker checks physical key placement and verifies the archive reached all requested offsets before certifying the view. Each worker admits one concurrent rebuild with up to eight cold callers including the builder. Cached readers continue independently. Use a gateway deadline long enough for the largest intended cold rebuild. A timed-out cold query can be retried at the same token. A coordinator can warm replicas before handing the token to clients.
-
-A cold read can scan the full retained interval in the shared topic and materialize all owned keys and groups. Two retained publications increase worker memory, and concurrent readers can briefly retain older generations. Warm point lookups access the requested key in minute buckets. Configured minute boards use their precomputed Top-K, and other minute-aligned intervals fold immutable scores. The rolling gateway benchmark measures hot publications and separately exercises PostgreSQL archive recovery in `TestPostgresPinnedArchiveAcrossReplacement`.
+Each managed worker caches two immutable views. One builder can advance a compatible in-memory ranker, restore a shared PostgreSQL checkpoint and replay the source delta, or reconstruct a pin from the sample archive. Up to eight cold callers share the builder. Cached queries and live ingestion continue during recovery. Timeouts can be retried at the same pin. [Recovery limits and measured worker latencies](cold-recovery.md).
 
 [Gateway benchmark](gateway-benchmark.md) · [Worker protocol](../services/api/worker/v1/worker.proto)

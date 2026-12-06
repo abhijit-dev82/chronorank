@@ -22,8 +22,9 @@ import (
 var pgSchema string
 
 type pgStore struct {
-	db  *sql.DB
-	ttl time.Duration
+	db        *sql.DB
+	ttl       time.Duration
+	handleKey []byte
 }
 
 type pgShard struct {
@@ -72,6 +73,9 @@ func (s *pgStore) initialize(ctx context.Context) error {
 	}
 	if err == nil {
 		_, err = tx.ExecContext(ctx, pgSchema+";"+readcut.Schema)
+	}
+	if err == nil {
+		s.handleKey, err = initializeHandleSigner(ctx, tx)
 	}
 	if err == nil {
 		err = tx.Commit()

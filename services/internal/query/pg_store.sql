@@ -26,3 +26,9 @@ CREATE TABLE IF NOT EXISTS chronorank_registry.replicas (
     UNIQUE (scope, endpoint_key)
 );
 CREATE INDEX IF NOT EXISTS replica_expiry_idx ON chronorank_registry.replicas (scope, expires_at);
+
+-- All gateway pods verify read vectors using this deployment's private key.
+CREATE TABLE IF NOT EXISTS chronorank_registry.handle_signer (
+    singleton boolean PRIMARY KEY CHECK (singleton),
+    secret bytea NOT NULL CHECK (octet_length(secret) = 32)
+);

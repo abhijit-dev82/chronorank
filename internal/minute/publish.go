@@ -10,16 +10,17 @@ import (
 )
 
 type generation[T score.Score, S any] struct {
-	end       time.Time
-	watermark time.Time
-	revision  uint64
-	boards    map[time.Duration]map[string]S
-	buckets   map[int64]*bucketData[T] // closed minutes only
-	minutes   []int64                  // occupied minutes in ascending order
-	mode      score.Mode
-	maxK      int
-	retention int64
-	rank      func(map[string]T, int, func(string) metadata.Object) S
+	end          time.Time
+	watermark    time.Time
+	revision     uint64
+	boards       map[time.Duration]map[string]S
+	buckets      map[int64]*bucketData[T] // closed minutes only
+	minutes      []int64                  // occupied minutes in ascending order
+	mode         score.Mode
+	maxK         int
+	retention    int64
+	milliseconds bool
+	rank         func(map[string]T, int, func(string) metadata.Object) S
 }
 
 type View[T score.Score, S any] struct {
@@ -114,6 +115,7 @@ func (r *Store[T, S]) publish(end time.Time, claim *time.Time) error {
 		minutes: make([]int64, 0, len(r.buckets)),
 		boards:  make(map[time.Duration]map[string]S, len(r.windows)),
 		mode:    r.mode, maxK: r.maxK, retention: r.retention, rank: r.rank,
+		milliseconds: r.milliseconds,
 	}
 	changes := make(map[int64]change[T])
 	for minute, b := range r.buckets {

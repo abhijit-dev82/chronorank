@@ -1,6 +1,6 @@
 # How ChronoRank ranks events
 
-ChronoRank has two entry points. Use `Engine` for aligned leaderboards and rolling queries whose endpoints can fall anywhere within a minute. Use `MinuteRanker` to serve frequently requested windows such as the last 5 or 15 completed minutes across many tenants. The query gateway reads minute-aligned windows from either worker backend.
+ChronoRank has two entry points. Use `Engine` for aligned leaderboards and rolling queries whose endpoints can fall anywhere within a minute. Use `MinuteRanker` to serve frequently requested windows such as the last 5 or 15 completed minutes across many tenants. The embedded grouped ranker also supports an optional per-key event index for millisecond range and point queries. The legacy gateway reads minute-aligned windows from either worker backend. [Exact window storage and measured costs](millisecond-windows.md)
 
 ## From ring updates to a scope’s Top-K
 
@@ -75,7 +75,7 @@ The rolling reader merges scores for **every key** in complete base buckets, add
 
 The default worker backend uses a sparse table indexed by UTC minute. Each minute contains scores by group and key. In the flow example a sample updates its tenant group and an all-tenant group for its shard. For integer `SUM`, publishing the next minute adds entering minute totals and subtracts expiring totals for each configured width. Late writes to retained minutes are incorporated at publication. `MAX` and floating-point `SUM` rebuild from the retained minute aggregates. One atomic swap exposes all group and window rankings for the same exclusive end time. [Minute aggregation](../internal/minute) · [Flow worker](../examples/flowrank)
 
-With `-engine rings`, the worker maintains the configured physical ring hierarchy for each active tenant and a separate hierarchy for all-tenant shard totals. The service assigns each event to its UTC minute because the HTTP contract accepts whole-minute endpoints. Publication flushes every group at the same logical minute and swaps one pointer to the set of pinned views. A window matching an aligned bucket returns its cached board. Other windows merge complete base buckets and clip the edges at read time. After a group's final event falls outside retention, publication releases its engine and goroutines. This backend retains event records and runs a writer and publisher per active group. [Worker implementation](../examples/flowrank/cmd/flowrank/boards.go)
+With `-engine rings`, the worker maintains the configured physical ring hierarchy for each active tenant and a separate hierarchy for all-tenant shard totals. The service assigns each event to its UTC minute for the legacy board API. Publication flushes every group at the same logical minute and swaps one pointer to the set of pinned views. A window matching an aligned bucket returns its cached board. Other windows merge complete base buckets and clip the edges at read time. After a group's final event falls outside retention, publication releases its engine and goroutines. This backend retains event records and runs a writer and publisher per active group. [Worker implementation](../examples/flowrank/cmd/flowrank/boards.go)
 
 ### Legacy v1 routing
 

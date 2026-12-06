@@ -38,6 +38,9 @@ func (a postgresArchive) cursors(ctx context.Context, tx *sql.Tx) (cursors, erro
 }
 
 func (a postgresArchive) restore(ctx context.Context, cutoff time.Time, apply func(sample) error) (cursors, error) {
+	if !fitsArchiveTime(cutoff) {
+		return nil, errors.New("cutoff exceeds archive nanosecond range")
+	}
 	tx, err := a.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, err
@@ -61,11 +64,24 @@ func (a postgresArchive) restore(ctx context.Context, cutoff time.Time, apply fu
 
 const sampleColumns = "SELECT s.partition_id,s.source_offset,s.at_ns,s.tenant,s.flow_key,s.estimated_bytes,s.payload_format,s.payload,s.metadata_json "
 
+const offsetTailRows = sampleColumns + `FROM flow_samples s WHERE s.topic=$1 AND s.partition_id=$2
+	AND s.source_offset >= $3 AND s.source_offset < $4 AND s.at_ns >= $5 AND s.at_ns < $6`
+
 // restoreCut replays only observations below each requested exclusive offset.
 // The cursor and rows share one MVCC snapshot; a lagging archive fails closed.
 func (a postgresArchive) restoreCut(ctx context.Context, m ownership.Manifest, shard string, cut ownership.Cut, start, end time.Time, apply func(sample) error) error {
+	return a.restoreAfter(ctx, m, shard, nil, cut, start, end, apply)
+}
+
+// restoreAfter includes late arrivals in the offset tail and observations already
+// archived below the base offsets whose event time enters the new interval.
+// Validate placement on all partitions, including those owned by other shards.
+func (a postgresArchive) restoreAfter(ctx context.Context, m ownership.Manifest, shard string, base *replayPosition, cut ownership.Cut, start, end time.Time, apply func(sample) error) error {
 	if err := m.Validate(); err != nil {
 		return err
+	}
+	if !fitsArchiveTime(start) || !fitsArchiveTime(end) {
+		return errors.New("interval exceeds archive nanosecond range")
 	}
 	if m.Topic != a.topic || !slices.Contains(m.Owners, shard) || !end.After(start) {
 		return errors.New("invalid strict replay topic, owner or interval")
@@ -92,19 +108,50 @@ func (a postgresArchive) restoreCut(ctx context.Context, m ownership.Manifest, s
 	for p, n := range cut {
 		limits[p] = n
 	}
-	rows, err := tx.QueryContext(ctx, sampleColumns+`FROM flow_samples s
-	WHERE s.topic=$1 AND s.at_ns >= $2 AND s.at_ns < $3 AND s.source_offset < ($4::bigint[])[s.partition_id+1]`,
-		a.topic, start.UnixNano(), end.UnixNano(), pq.Array(limits))
-	if err != nil {
-		return err
-	}
-	err = scanArchived(rows, func(s sample) error {
-		take, err := m.Admit(a.topic, shard, s.Tenant, s.Flow, s.partition)
-		if err != nil || !take {
+	consume := func(query string, args ...any) error {
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
 			return err
 		}
-		return apply(s)
-	})
+		return scanArchived(rows, func(s sample) error {
+			take, err := m.Admit(a.topic, shard, s.Tenant, s.Flow, s.partition)
+			if err != nil || !take {
+				return err
+			}
+			return apply(s)
+		})
+	}
+	if base == nil {
+		err = consume(sampleColumns+`FROM flow_samples s WHERE s.topic=$1
+			AND s.at_ns >= $2 AND s.at_ns < $3 AND s.source_offset < ($4::bigint[])[s.partition_id+1]`,
+			a.topic, start.UnixNano(), end.UnixNano(), pq.Array(limits))
+	} else {
+		// Feed PostgreSQL explicit partition and offset ranges for PK index scans.
+		for p, hi := range limits {
+			lo := base.Cut.Offsets[p]
+			if lo == hi {
+				continue
+			}
+			err = consume(offsetTailRows,
+				a.topic, p, lo, hi, start.UnixNano(), end.UnixNano())
+			if err != nil {
+				return err
+			}
+		}
+		if end.After(base.Cut.End) {
+			oldLimits := make([]int64, len(limits))
+			for p := range oldLimits {
+				oldLimits[p] = base.Cut.Offsets[p]
+			}
+			enter := base.Cut.End
+			if start.After(enter) {
+				enter = start
+			}
+			err = consume(sampleColumns+`FROM flow_samples s WHERE s.topic=$1 AND s.at_ns >= $2
+				AND s.at_ns < $3 AND s.source_offset < ($4::bigint[])[s.partition_id+1]`,
+				a.topic, enter.UnixNano(), end.UnixNano(), pq.Array(oldLimits))
+		}
+	}
 	if err != nil {
 		return err
 	}

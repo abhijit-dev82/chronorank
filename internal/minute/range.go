@@ -24,7 +24,8 @@ func (v View[T, S]) Range(group string, start, end time.Time) (S, error) {
 	}
 	var totals map[string]T
 	var attributes map[string]metadata.Object
-	for _, minute := range g.interval(eventMinute(start), eventMinute(end)) {
+	bounds := span(start, end)
+	for _, minute := range g.interval(bounds.first, bounds.stop) {
 		b := g.buckets[minute]
 		part := b.scores[group]
 		if len(part) == 0 {
@@ -33,8 +34,16 @@ func (v View[T, S]) Range(group string, start, end time.Time) (S, error) {
 		if totals == nil {
 			totals = make(map[string]T, len(part))
 		}
-		for key, value := range part {
-			score.Combine(totals, key, value, g.mode)
+		if lo, hi, partial := bounds.limits(minute); partial {
+			for key, rows := range b.samples[group] {
+				if value, ok := foldSamples(rows, lo, hi, g.mode); ok {
+					score.Combine(totals, key, value, g.mode)
+				}
+			}
+		} else {
+			for key, value := range part {
+				score.Combine(totals, key, value, g.mode)
+			}
 		}
 		if labels := b.labels[group]; len(labels) > 0 {
 			if attributes == nil {
@@ -54,9 +63,16 @@ func (v View[T, S]) Lookup(group, key string, start, end time.Time) (T, metadata
 		return value, attr, false, err
 	}
 	found := false
-	for _, m := range v.g.interval(eventMinute(start), eventMinute(end)) {
+	bounds := span(start, end)
+	for _, m := range v.g.interval(bounds.first, bounds.stop) {
 		b := v.g.buckets[m]
-		part, ok := b.lookup(group, key)
+		var part T
+		var ok bool
+		if lo, hi, partial := bounds.limits(m); partial {
+			part, ok = foldSamples(b.samples[group][key], lo, hi, v.g.mode)
+		} else {
+			part, ok = b.lookup(group, key)
+		}
 		if !ok {
 			continue
 		}

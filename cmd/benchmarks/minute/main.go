@@ -131,37 +131,46 @@ func usage() (time.Duration, float64) {
 // Reconstruct selected tenants directly from the logical event sequence then
 // independently sort all scores. No generated key cache or ranker state is used.
 func verify(r *chronorank.MinuteRanker[int64], source *sampleSource) {
-	const end = retained + measured
+	view := r.View()
 	for _, g := range []int{0, groups / 2, groups - 1} {
 		for _, width := range widths {
-			sums := make(map[int]int64)
-			for n := end - int(width/time.Minute); n < end; n++ {
-				first, last := through(n), through(n+1)
-				seq := first + (groups+g-first%groups)%groups
-				for ; seq < last; seq += groups {
-					sums[flowID(seq, n, source.churn)] += bytesEstimate(seq)
-				}
-			}
-			want := make([]chronorank.RankEntry[int64], 0, len(sums))
-			for id, v := range sums {
-				row := chronorank.RankEntry[int64]{Key: flow(g, id), Score: v}
-				if source.withMetadata {
-					row.Metadata = flowMetadata(g, id)
-				}
-				want = append(want, row)
-			}
-			slices.SortFunc(want, func(a, b chronorank.RankEntry[int64]) int {
-				if c := cmp.Compare(b.Score, a.Score); c != 0 {
-					return c
-				}
-				return cmp.Compare(a.Key, b.Key)
-			})
-			got, err := r.View().Top(source.names[g], width)
-			if err != nil || !slices.Equal(want[:min(top, len(want))], got.Entries()) {
+			want := expectedRange(source, g, view.AsOf().Add(-width), view.AsOf())
+			got, err := view.Top(source.names[g], width)
+			if err != nil || !slices.Equal(want, got.Entries()) {
 				log.Fatalf("oracle mismatch: group=%d width=%s err=%v", g, width, err)
 			}
 		}
 	}
+}
+
+func expectedRange(source *sampleSource, group int, start, end time.Time) []chronorank.RankEntry[int64] {
+	sums := make(map[int]int64)
+	for n := int(start.Sub(source.start) / time.Minute); source.start.Add(time.Duration(n) * time.Minute).Before(end); n++ {
+		at := source.start.Add(time.Duration(n) * time.Minute)
+		first, last := through(n), through(n+1)
+		seq := first + (groups+group-first%groups)%groups
+		for ; seq < last; seq += groups {
+			event := at.Add(time.Minute * time.Duration(seq-first) / time.Duration(last-first))
+			if !event.Before(start) && event.Before(end) {
+				sums[flowID(seq, n, source.churn)] += bytesEstimate(seq)
+			}
+		}
+	}
+	want := make([]chronorank.RankEntry[int64], 0, len(sums))
+	for id, v := range sums {
+		row := chronorank.RankEntry[int64]{Key: flow(group, id), Score: v}
+		if source.withMetadata {
+			row.Metadata = flowMetadata(group, id)
+		}
+		want = append(want, row)
+	}
+	slices.SortFunc(want, func(a, b chronorank.RankEntry[int64]) int {
+		if c := cmp.Compare(b.Score, a.Score); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Key, b.Key)
+	})
+	return want[:min(top, len(want))]
 }
 
 type cost struct{ cpu, wall time.Duration }
@@ -179,10 +188,12 @@ func main() {
 	churn := flag.Bool("churn", false, "replace each tenant's four flow keys every minute")
 	metadata := flag.Bool("metadata", false, "attach fixed, flow-specific JSON metadata to every observation")
 	stats := flag.Bool("stats", false, "collect ranker state counters at publication")
+	milliseconds := flag.Bool("milliseconds", false, "retain a millisecond index for partial-minute queries")
+	ranges := flag.Bool("ranges", false, "measure pinned range and point queries after the four-hour fill")
 	flag.Parse()
 	runtime.GOMAXPROCS(2)
 	r, err := chronorank.NewMinuteRanker[int64](chronorank.MinuteConfig{
-		CollectStats: *stats, Retention: retained * time.Minute, Windows: widths, MaxK: top, Mode: chronorank.Sum,
+		MillisecondPrecision: *milliseconds, CollectStats: *stats, Retention: retained * time.Minute, Windows: widths, MaxK: top, Mode: chronorank.Sum,
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -236,6 +247,7 @@ func main() {
 		payloadBytes = len(flowMetadata(0, 0).Bytes())
 	}
 	fmt.Printf("metadata=%t payload_bytes_per_flow=%d\n", *metadata, payloadBytes)
+	fmt.Printf("milliseconds=%t write_events/s=%.0f\n", *milliseconds, float64(through(retained+measured)-through(retained))/write.wall.Seconds())
 	fmt.Printf("live_heap_MiB=%.2f peak_RSS_MiB=%.2f write_wall_ms/min=%.3f write_cpu_ms/min=%.3f publish_wall_ms/min=%.3f publish_cpu_ms/min=%.3f\n",
 		float64(m.HeapAlloc)/(1<<20), rss, write.wall.Seconds()*1000/measured, write.cpu.Seconds()*1000/measured,
 		publish.wall.Seconds()*1000/measured, publish.cpu.Seconds()*1000/measured)
@@ -244,6 +256,10 @@ func main() {
 			sample.OccupiedBuckets, sample.BucketGroups, sample.BucketKeys, sample.WindowKeys, sample.PublishedRows, sample.CreatedBucketKeys, sample.EvictedBucketKeys, sample.Accepted, sample.Late, sample.Rejected, sample.PublishDuration)
 	}
 	verify(r, &source)
+	if *ranges {
+		measureRanges(r.View(), &source, *milliseconds)
+		return
+	}
 	for _, w := range widths[:2] {
 		const repeats = 2000
 		var checksum int64

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"sync/atomic"
 	"time"
 
@@ -69,15 +68,9 @@ func (w *rankingWorker) TopK(ctx context.Context, q *workerv1.TopKRequest) (*wor
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
-	if err := q.GetEnd().CheckValid(); err != nil {
-		return nil, status.Error(codes.InvalidArgument, "valid end timestamp required")
-	}
-	end := q.End.AsTime()
-	if end.IsZero() || end.Second() != 0 || end.Nanosecond() != 0 {
-		return nil, status.Error(codes.InvalidArgument, "end must be a UTC minute boundary")
-	}
-	if q.WindowMinutes < 1 || q.WindowMinutes > math.MaxInt64/int64(time.Minute) {
-		return nil, status.Error(codes.InvalidArgument, "window_minutes must be positive and fit in a Go duration")
+	start, end, err := q.Bounds()
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	if q.K < 1 || q.K > rankapi.MaxK {
 		return nil, status.Errorf(codes.InvalidArgument, "k must be between 1 and %d", rankapi.MaxK)
@@ -87,7 +80,7 @@ func (w *rankingWorker) TopK(ctx context.Context, q *workerv1.TopKRequest) (*wor
 	}
 
 	if w.strict != nil || q.Revision != "" || q.PointKey != nil || q.OwnershipEpoch != 0 {
-		return w.strictRead(ctx, q)
+		return w.strictRead(ctx, q, start, end)
 	}
 	top, err := pinnedTop(w.rank, q.GetTenant(), time.Duration(q.WindowMinutes)*time.Minute, end)
 	if errors.Is(err, errMinuteUnavailable) {

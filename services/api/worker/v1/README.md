@@ -28,6 +28,6 @@ protoc --go_out=. --go_opt=paths=source_relative \
   api/worker/v1/worker.proto
 ```
 
-## Certified reads
+## Exact intervals
 
-Managed scopes use the same RPC with a nonempty `revision` and `ownership_epoch`. A present `point_key` selects an exact single-key query with K=1. The worker must echo both identifiers and mark the interval complete. The gateway validates the worker's lease and key ownership. An older worker that ignores the added fields cannot satisfy a strict request. [Certificate, HTTP and recovery semantics](../../../../docs/certified-queries.md)
+For a millisecond query the gateway sets both protobuf timestamps `start` and `end`, leaves `window_minutes` at zero, and requires a certified revision. Workers return the inclusive `start`, exclusive `as_of`, revision and completion flag. The gateway checks both bounds before accepting that replica. Older clients use `window_minutes` and a minute-aligned `end`. [Certificate, HTTP and recovery semantics](../../../../docs/certified-queries.md)

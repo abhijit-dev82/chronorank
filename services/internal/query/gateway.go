@@ -115,6 +115,10 @@ type result struct {
 }
 
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/v2/handles" || r.URL.Path == "/v2/handles/top" || r.URL.Path == "/v2/handles/point" {
+		g.serveHandle(w, r)
+		return
+	}
 	if r.URL.Path == "/v2/top" || r.URL.Path == "/v2/point" {
 		g.serveStrict(w, r)
 		return
@@ -318,6 +322,11 @@ func fetch(ctx context.Context, client workerv1.RankingWorkerClient, req *worker
 			return nil, ctx.Err()
 		}
 		switch status.Code(err) {
+		case codes.Unimplemented:
+			if req.Start != nil {
+				return nil, &workerError{http.StatusConflict, "worker cannot certify the exact millisecond interval"}
+			}
+			return nil, &workerError{http.StatusBadGateway, "worker does not implement this RPC"}
 		case codes.FailedPrecondition:
 			return nil, &workerError{http.StatusConflict, "incomplete coverage at the requested revision"}
 		case codes.OutOfRange:

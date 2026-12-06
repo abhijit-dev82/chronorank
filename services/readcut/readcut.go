@@ -105,7 +105,11 @@ func Expiry(id string) (time.Time, error) {
 const Schema = `CREATE TABLE IF NOT EXISTS chronorank_ownership.publications (
  scope text NOT NULL, id text NOT NULL, publication jsonb NOT NULL,
  expires_at timestamptz NOT NULL, PRIMARY KEY(scope,id)) ;
- CREATE INDEX IF NOT EXISTS publications_expiry ON chronorank_ownership.publications(expires_at)`
+ CREATE INDEX IF NOT EXISTS publications_expiry ON chronorank_ownership.publications(expires_at);
+ CREATE SEQUENCE IF NOT EXISTS chronorank_ownership.publication_seq;
+ ALTER TABLE chronorank_ownership.publications ADD COLUMN IF NOT EXISTS published_seq bigint;
+ ALTER TABLE chronorank_ownership.publications ALTER COLUMN published_seq SET DEFAULT nextval('chronorank_ownership.publication_seq');
+ CREATE INDEX IF NOT EXISTS publications_by_scope_seq ON chronorank_ownership.publications(scope, published_seq DESC)`
 
 // Publish registers a certificate from a trusted producer. Activation and
 // publication are ordered by the ownership scope lock. Replay is idempotent.
@@ -148,7 +152,7 @@ func Publish(ctx context.Context, db *sql.DB, p Publication) (string, error) {
 	if !fresh {
 		return "", ErrExpired
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO chronorank_ownership.publications VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING", p.Scope, id, string(data), p.Expires)
+	_, err = tx.ExecContext(ctx, "INSERT INTO chronorank_ownership.publications(scope,id,publication,expires_at) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING", p.Scope, id, string(data), p.Expires)
 	if err != nil {
 		return "", err
 	}

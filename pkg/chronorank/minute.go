@@ -11,6 +11,9 @@ import (
 // minutes. The defaults are 4h retention, Top-100, Sum, and windows of 5m,
 // 15m, 1h (where they fit), and the full retention interval.
 type MinuteConfig struct {
+	// MillisecondPrecision retains per-key observations for exact partial-minute
+	// Range, Lookup and Coverage queries. It increases memory with event volume.
+	MillisecondPrecision bool
 	// CollectStats records aggregate state and ingestion counters at each publication.
 	CollectStats bool
 	Retention    time.Duration
@@ -59,7 +62,8 @@ type MinuteRanker[T Score] struct {
 func NewMinuteRanker[T Score](cfg MinuteConfig) (*MinuteRanker[T], error) {
 	r := new(MinuteRanker[T])
 	err := r.store.Init(minute.Config{
-		CollectStats: cfg.CollectStats, Retention: cfg.Retention, Windows: cfg.Windows, MaxK: cfg.MaxK, Mode: score.Mode(cfg.Mode),
+		MillisecondPrecision: cfg.MillisecondPrecision, CollectStats: cfg.CollectStats,
+		Retention: cfg.Retention, Windows: cfg.Windows, MaxK: cfg.MaxK, Mode: score.Mode(cfg.Mode),
 	}, topKWithMetadata[T])
 	if err != nil {
 		return nil, err
@@ -105,7 +109,8 @@ func (v MinuteView[T]) Watermark() (time.Time, bool) { return v.view.Watermark()
 
 // Coverage checks whether [start,end) is retained and the source watermark
 // reaches end. A complete interval can have zero observations. The endpoints
-// must fall on UTC minute boundaries. Range and Lookup read observed data;
+// must fall on minute boundaries, or millisecond boundaries when enabled.
+// Range and Lookup read observed data;
 // use Coverage on the same pinned view if the result must be complete.
 func (v MinuteView[T]) Coverage(start, end time.Time) error { return v.view.Coverage(start, end) }
 
@@ -118,15 +123,18 @@ func (r *MinuteRanker[T]) PublishWithWatermark(end, watermark time.Time) error {
 }
 
 // Range returns up to MaxK observed keys in the retained half-open interval
-// [start,end). Both endpoints must be minute-aligned instants. An empty
+// [start,end). Endpoints must be minute-aligned, or millisecond-aligned with
+// MillisecondPrecision enabled. Sub-millisecond events belong to their
+// containing millisecond. An empty
 // interval or group returns an empty snapshot. Reversed or unaligned bounds
 // return ErrPeriod, a start before retention returns ErrExpired, and an end
 // after AsOf returns ErrFuture. Before the first publication it returns
 // ErrUnpublished. Use Coverage to require source completeness.
 //
 // Configured trailing windows reuse cached leaderboards. Other intervals fold
-// complete per-key minute aggregates in chronological order before selecting
-// Top-K. Float sums use native IEEE 754 rounding per minute and then across
+// per-key minute aggregates in chronological order before selecting Top-K.
+// Partial minutes fold matching observations per key in ingestion order.
+// Float sums use native IEEE 754 rounding per minute and then across
 // minutes. Integer sums use Go's int64 overflow semantics.
 func (v MinuteView[T]) Range(group string, start, end time.Time) (Snapshot[T], error) {
 	return v.view.Range(group, start, end)

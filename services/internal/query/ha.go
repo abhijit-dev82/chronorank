@@ -146,6 +146,14 @@ func (s *shardCall) TopK(ctx context.Context, req *workerv1.TopKRequest, opts ..
 		}
 		if err != nil {
 			switch status.Code(err) {
+			case codes.InvalidArgument, codes.Unimplemented:
+				if req.Start == nil {
+					return nil, err
+				}
+				// A minute-only worker can reject the exact bounds before it
+				// examines the revision. Try a sibling with the identical request.
+				lastErr = status.Error(codes.Unimplemented, "replica does not support certified millisecond intervals")
+				continue
 			case codes.FailedPrecondition:
 				if req.Revision == "" {
 					return nil, err
@@ -167,6 +175,11 @@ func (s *shardCall) TopK(ctx context.Context, req *workerv1.TopKRequest, opts ..
 			// A restarted pod may already answer on its predecessor's DNS
 			// address while the registry still has the old instance's lease.
 			lastErr = status.Error(codes.Unavailable, "replica instance changed")
+			continue
+		}
+		if req.Start != nil && (board.Start.CheckValid() != nil || !board.Start.AsTime().Equal(req.Start.AsTime()) ||
+			board.AsOf.CheckValid() != nil || !board.AsOf.AsTime().Equal(req.End.AsTime())) {
+			lastErr = status.Error(codes.Unimplemented, "replica did not certify the exact requested interval")
 			continue
 		}
 		if req.Revision != "" && (!board.GetComplete() || board.GetRevision() != req.Revision || board.GetOwnershipEpoch() != req.OwnershipEpoch) {

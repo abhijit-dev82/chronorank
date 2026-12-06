@@ -17,11 +17,12 @@ import (
 
 // Config sets the minute retention, published intervals and ranking policy.
 type Config struct {
-	CollectStats bool
-	Retention    time.Duration
-	Windows      []time.Duration
-	MaxK         int
-	Mode         score.Mode
+	MillisecondPrecision bool
+	CollectStats         bool
+	Retention            time.Duration
+	Windows              []time.Duration
+	MaxK                 int
+	Mode                 score.Mode
 }
 
 type event[T score.Score] struct {
@@ -35,21 +36,22 @@ type event[T score.Score] struct {
 // Store owns the mutable buckets and immutable published generation. Call
 // Init on a new Store before use. An initialized Store must never be copied.
 type Store[T score.Score, S any] struct {
-	stats       *instrument.Collector
-	mu          sync.Mutex
-	publishMu   sync.Mutex
-	rank        func(map[string]T, int, func(string) metadata.Object) S
-	current     atomic.Pointer[generation[T, S]]
-	retention   int64 // minutes
-	maxK        int
-	mode        score.Mode
-	incremental bool  // integer sum is invertible, including native overflow
-	head        int64 // newest open minute used for writer-side admission and expiry
-	started     bool
-	buckets     map[int64]*writerBucket[T]
-	attributes  map[string]map[string]keyMetadata // only groups that use metadata
-	windows     []window[T, S]
-	changed     bool
+	stats        *instrument.Collector
+	mu           sync.Mutex
+	publishMu    sync.Mutex
+	rank         func(map[string]T, int, func(string) metadata.Object) S
+	current      atomic.Pointer[generation[T, S]]
+	retention    int64 // minutes
+	maxK         int
+	mode         score.Mode
+	incremental  bool  // integer sum is invertible, including native overflow
+	milliseconds bool  // retain per-key observations for partial-minute queries
+	head         int64 // newest open minute used for writer-side admission and expiry
+	started      bool
+	buckets      map[int64]*writerBucket[T]
+	attributes   map[string]map[string]keyMetadata // only groups that use metadata
+	windows      []window[T, S]
+	changed      bool
 }
 
 // Init configures a new Store. rank materializes an immutable snapshot from
@@ -84,6 +86,7 @@ func (r *Store[T, S]) Init(cfg Config, rank func(map[string]T, int, func(string)
 	r.retention = int64(cfg.Retention / time.Minute)
 	r.maxK = cfg.MaxK
 	r.mode = cfg.Mode
+	r.milliseconds = cfg.MillisecondPrecision
 	r.incremental = cfg.Mode == score.Sum && reflect.TypeOf(zero).Kind() == reflect.Int64
 	r.buckets = make(map[int64]*writerBucket[T])
 	boards := make(map[time.Duration]map[string]S, len(cfg.Windows))
@@ -95,7 +98,7 @@ func (r *Store[T, S]) Init(cfg Config, rank func(map[string]T, int, func(string)
 		r.windows = append(r.windows, window[T, S]{width: width, groups: make(map[string]*group[T, S])})
 		boards[width] = nil
 	}
-	r.current.Store(&generation[T, S]{boards: boards})
+	r.current.Store(&generation[T, S]{boards: boards, milliseconds: r.milliseconds})
 	return nil
 }
 
@@ -154,6 +157,12 @@ func WriteBatch[T score.Score, S any, E ~struct {
 			e.Metadata = r.attributes[e.Group][e.Key].value
 		}
 		newKey, changed := b.write(e.Group, e.Key, e.Score, e.Metadata, r.mode)
+		if r.milliseconds {
+			// Even a zero SUM or a sub-maximal MAX may be the only
+			// observation for this key within a narrower interval.
+			b.appendSample(e.Group, e.Key, sample[T]{Offset: millisecondOffset(e.At), Value: e.Score})
+			changed = true
+		}
 		if r.stats != nil {
 			r.recordWrite(b, e.Group, minute, newKey)
 		}

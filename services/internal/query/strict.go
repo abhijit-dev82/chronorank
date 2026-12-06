@@ -45,14 +45,17 @@ type strictGateway struct {
 	limiter                   rpcLimiter
 	authority                 routeAuthority
 	admission                 chan struct{}
+	handles                   chan struct{}
 	mu                        sync.Mutex
 	cache                     map[routeKey]strictPlan
 	queueNanos, registryReads atomic.Int64
 }
 
 func newStrictGateway(a routeAuthority) *strictGateway {
-	return &strictGateway{authority: a, admission: make(chan struct{}, 32), cache: make(map[routeKey]strictPlan)}
+	return &strictGateway{authority: a, admission: make(chan struct{}, 32), handles: make(chan struct{}, 8), cache: make(map[routeKey]strictPlan)}
 }
+
+var errOwnershipChanged = &workerError{http.StatusConflict, "ownership epoch changed"}
 
 func (s *strictGateway) plan(ctx context.Context, key routeKey, now time.Time) (strictPlan, error) {
 	s.mu.Lock()
@@ -82,7 +85,7 @@ func (s *strictGateway) plan(ctx context.Context, key routeKey, now time.Time) (
 		return strictPlan{}, err
 	}
 	if epoch != plan.manifest.Epoch {
-		return strictPlan{}, &workerError{http.StatusConflict, "ownership epoch changed"}
+		return strictPlan{}, errOwnershipChanged
 	}
 	plan.expires = now.Add(250 * time.Millisecond)
 	s.mu.Lock()
@@ -106,6 +109,7 @@ type strictResult struct {
 	Scope     string    `json:"scope"`
 	Group     string    `json:"group,omitempty"`
 	Start     time.Time `json:"start"`
+	End       time.Time `json:"end"`
 	Revision  string    `json:"revision"`
 	Epoch     int64     `json:"ownership_epoch"`
 	Watermark time.Time `json:"watermark"`
@@ -142,6 +146,10 @@ func selectOwners(p strictPlan, req *workerv1.TopKRequest) ([]pgShard, error) {
 	return selected, nil
 }
 func (g *Gateway) strictRead(ctx context.Context, req *workerv1.TopKRequest, end time.Time) (strictResult, error) {
+	return g.strictReadPinned(ctx, req, end, nil)
+}
+
+func (g *Gateway) strictReadPinned(ctx context.Context, req *workerv1.TopKRequest, end time.Time, pin *memberPin) (strictResult, error) {
 	s := g.strict
 	if s == nil {
 		return strictResult{}, &workerError{http.StatusServiceUnavailable, "strict reads require a shared ownership registry"}
@@ -164,14 +172,21 @@ func (g *Gateway) strictRead(ctx context.Context, req *workerv1.TopKRequest, end
 	if err != nil {
 		return strictResult{}, err
 	}
+	if pin != nil && (plan.membership != pin.Membership || plan.manifest.Epoch != pin.Epoch) {
+		s.forget(key)
+		return strictResult{}, scopeUnready
+	}
 	if end.IsZero() {
 		end = plan.publication.End
 	}
-	start := end.Add(-time.Duration(req.WindowMinutes) * time.Minute)
+	req.End = timestamppb.New(end)
+	start, end, err := req.Bounds()
+	if err != nil {
+		return strictResult{}, &workerError{http.StatusBadRequest, err.Error()}
+	}
 	if err = plan.publication.Covers(start, end); err != nil {
 		return strictResult{}, err
 	}
-	req.End = timestamppb.New(end)
 	req.OwnershipEpoch = plan.manifest.Epoch
 	shards, err := selectOwners(plan, req)
 	if err != nil {
@@ -237,7 +252,7 @@ func (g *Gateway) strictRead(ctx context.Context, req *workerv1.TopKRequest, end
 	if !g.now().Before(expires) {
 		return strictResult{}, readcut.ErrExpired
 	}
-	out := strictResult{Scope: req.Scope, Group: req.GetTenant(), Start: start, Revision: req.Revision, Epoch: plan.manifest.Epoch, Watermark: plan.publication.Watermark, Complete: true, Board: *board}
+	out := strictResult{Scope: req.Scope, Group: req.GetTenant(), Start: start, End: end, Revision: req.Revision, Epoch: plan.manifest.Epoch, Watermark: plan.publication.Watermark, Complete: true, Board: *board}
 	if req.PointKey != nil {
 		found := len(board.Entries) == 1
 		out.Found = &found
@@ -273,26 +288,30 @@ func (g *Gateway) serveStrict(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for k, v := range p {
-		valid := k == "scope" || k == "revision" || k == "window" || k == "group" || k == "end" || k == "key" && point || k == "k" && !point
+		valid := k == "scope" || k == "revision" || k == "window" || k == "group" || k == "start" || k == "end" || k == "key" && point || k == "k" && !point
 		if !valid || len(v) != 1 || v[0] == "" || !utf8.ValidString(v[0]) {
 			replyError(w, 400, "invalid or repeated query parameter")
 			return
 		}
 	}
-	width, k, err := rankapi.ParseWindowK(p)
-	if err != nil || !workerv1.ValidIdentity(p.Get("scope")) || p.Get("revision") == "" || point && p.Get("key") == "" {
-		replyError(w, 400, "provide scope, revision, a whole-minute window, valid k and a key for point reads")
+	if !workerv1.ValidIdentity(p.Get("scope")) || p.Get("revision") == "" || point && p.Get("key") == "" {
+		replyError(w, 400, "provide scope, revision and a key for point reads")
 		return
 	}
-	var end time.Time
-	if p.Has("end") {
-		end, err = rankapi.ParseEnd(p.Get("end"))
-		if err != nil {
-			replyError(w, 400, err.Error())
-			return
-		}
+	start, end, minutes, err := parseStrictInterval(p)
+	if err != nil {
+		replyError(w, 400, err.Error())
+		return
 	}
-	req := &workerv1.TopKRequest{Scope: p.Get("scope"), WindowMinutes: int64(width / time.Minute), K: uint32(k), Revision: p.Get("revision")}
+	k, err := parseStrictK(p)
+	if err != nil {
+		replyError(w, 400, err.Error())
+		return
+	}
+	req := &workerv1.TopKRequest{Scope: p.Get("scope"), WindowMinutes: minutes, K: uint32(k), Revision: p.Get("revision")}
+	if !start.IsZero() {
+		req.Start = timestamppb.New(start)
+	}
 	if p.Has("group") {
 		group := p.Get("group")
 		req.Tenant = &group

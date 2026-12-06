@@ -25,3 +25,17 @@ ALTER TABLE flow_samples ADD COLUMN IF NOT EXISTS payload_format text;
 -- inside the archived payload. NULL also covers older binary records.
 ALTER TABLE flow_samples ADD COLUMN IF NOT EXISTS metadata_json bytea;
 ALTER TABLE flow_samples ALTER COLUMN estimated_bytes DROP NOT NULL;
+
+-- Optional shared recovery accelerators. The immutable sample archive and
+-- producer certificate remain the source of truth. Keep two anchors per layout.
+CREATE TABLE IF NOT EXISTS flow_rank_checkpoints (
+    layout text NOT NULL,
+    revision text NOT NULL,
+    end_ns bigint NOT NULL,
+    expires_at timestamptz NOT NULL,
+    position bytea NOT NULL,
+    payload bytea NOT NULL CHECK (octet_length(payload) <= 33554432),
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (layout, revision)
+);
+CREATE INDEX IF NOT EXISTS flow_rank_checkpoints_expiry ON flow_rank_checkpoints(expires_at);

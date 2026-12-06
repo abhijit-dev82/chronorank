@@ -21,7 +21,8 @@ import (
 )
 
 const checkpointMagic = "CRMIN"
-const checkpointVersion byte = 1
+const minuteCheckpointVersion byte = 1
+const millisecondCheckpointVersion byte = 2
 
 var (
 	ErrCheckpoint        = errors.New("chronorank: invalid minute checkpoint")
@@ -54,7 +55,7 @@ func (r *Store[T, S]) Checkpoint(position []byte) Checkpoint[T] {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	g := r.current.Load()
-	cfg := Config{Retention: time.Duration(r.retention) * time.Minute, MaxK: r.maxK, Mode: r.mode, CollectStats: r.stats != nil}
+	cfg := Config{Retention: time.Duration(r.retention) * time.Minute, MaxK: r.maxK, Mode: r.mode, CollectStats: r.stats != nil, MillisecondPrecision: r.milliseconds}
 	for _, w := range r.windows {
 		cfg.Windows = append(cfg.Windows, w.width)
 	}
@@ -64,7 +65,10 @@ func (r *Store[T, S]) Checkpoint(position []byte) Checkpoint[T] {
 	for minute, b := range r.buckets {
 		cp.header.Live = append(cp.header.Live, minute)
 		if b.pending != nil {
-			cp.patches[minute] = &bucketData[T]{scores: cloneGroups(b.pending.scores), labels: cloneGroups(b.pending.labels)}
+			part := &bucketData[T]{scores: cloneGroups(b.pending.scores), labels: cloneGroups(b.pending.labels), samples: cloneGroups(b.pending.samples)}
+			// Writes append to existing slices. Cloned map entries pin the
+			// captured lengths; their prefixes are immutable from here on.
+			cp.patches[minute] = part
 		}
 	}
 	return cp
@@ -81,12 +85,14 @@ func cloneGroups[M ~map[string]map[string]V, V any](m M) M {
 type checkpointBucket[T score.Score] struct {
 	Scores     bucket[T]
 	Attributes map[string]map[string][]byte
+	Samples    samples[T]
 }
 
 func (b *bucketData[T]) encode(enc *gob.Encoder) error {
 	var row checkpointBucket[T]
 	if b != nil {
 		row.Scores = b.scores
+		row.Samples = b.samples
 		if len(b.labels) > 0 {
 			row.Attributes = make(map[string]map[string][]byte, len(b.labels))
 		}
@@ -122,7 +128,11 @@ func (c Checkpoint[T]) WriteTo(w io.Writer) (int64, error) {
 	dest := &countingWriter{w: w}
 	sum := sha256.New()
 	body := io.MultiWriter(dest, sum)
-	if _, err := io.WriteString(body, checkpointMagic+string([]byte{checkpointVersion})); err != nil {
+	version := minuteCheckpointVersion
+	if c.header.Config.MillisecondPrecision {
+		version = millisecondCheckpointVersion // older readers must reject this cut
+	}
+	if _, err := io.WriteString(body, checkpointMagic+string([]byte{version})); err != nil {
 		return dest.n, err
 	}
 	enc := gob.NewEncoder(body)
@@ -156,7 +166,8 @@ func (r *Store[T, S]) Restore(src io.Reader, rank func(map[string]T, int, func(s
 	if len(data) < offset || string(data[:offset-1]) != checkpointMagic {
 		return nil, ErrCheckpoint
 	}
-	if data[offset-1] != checkpointVersion {
+	version := data[offset-1]
+	if version != minuteCheckpointVersion && version != millisecondCheckpointVersion {
 		return nil, ErrCheckpointVersion
 	}
 	if len(data) < offset+sha256.Size {
@@ -173,6 +184,9 @@ func (r *Store[T, S]) Restore(src io.Reader, rank func(map[string]T, int, func(s
 	if err := dec.Decode(&h); err != nil {
 		return nil, checkpointInvalid(err)
 	}
+	if h.Config.MillisecondPrecision != (version == millisecondCheckpointVersion) {
+		return nil, ErrCheckpoint
+	}
 	var z T
 	if h.FloatingPoint != (reflect.TypeOf(z).Kind() == reflect.Float64) {
 		return nil, fmt.Errorf("%w: numeric type mismatch", ErrCheckpoint)
@@ -185,7 +199,7 @@ func (r *Store[T, S]) Restore(src io.Reader, rank func(map[string]T, int, func(s
 	}
 	intern := make(map[string]metadata.Object)
 	for _, m := range h.Published {
-		b, err := decodeBucket[T](dec, intern)
+		b, err := decodeBucket[T](dec, intern, r.milliseconds, r.mode, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -203,11 +217,11 @@ func (r *Store[T, S]) Restore(src io.Reader, rank func(map[string]T, int, func(s
 	g := r.current.Load()
 	r.buckets = make(map[int64]*writerBucket[T], len(h.Live))
 	for _, m := range h.Live {
-		patch, err := decodeBucket[T](dec, intern)
+		base := g.buckets[m]
+		patch, err := decodeBucket[T](dec, intern, r.milliseconds, r.mode, base)
 		if err != nil {
 			return nil, err
 		}
-		base := g.buckets[m]
 		if (base == nil && patch == nil) || (patch != nil && h.Revision != 0 && m < eventMinute(h.End) && !h.Changed) {
 			return nil, ErrCheckpoint
 		}
@@ -260,19 +274,17 @@ func uniqueMinutes(values []int64, oldest, newest int64) bool {
 	return true
 }
 
-func decodeBucket[T score.Score](dec *gob.Decoder, intern map[string]metadata.Object) (*bucketData[T], error) {
+func decodeBucket[T score.Score](dec *gob.Decoder, intern map[string]metadata.Object, fine bool, mode score.Mode, base *bucketData[T]) (*bucketData[T], error) {
 	var row checkpointBucket[T]
 	if err := dec.Decode(&row); err != nil {
 		return nil, checkpointInvalid(err)
 	}
-	if len(row.Scores) == 0 && len(row.Attributes) == 0 {
+	if len(row.Scores) == 0 && len(row.Attributes) == 0 && len(row.Samples) == 0 {
 		return nil, nil
 	}
-	b := &bucketData[T]{scores: row.Scores}
-	for _, scores := range b.scores {
-		if len(scores) == 0 {
-			return nil, ErrCheckpoint
-		}
+	b := &bucketData[T]{scores: row.Scores, samples: row.Samples}
+	if err := b.validateScores(base, fine, mode); err != nil {
+		return nil, err
 	}
 	if len(row.Attributes) > 0 {
 		b.labels = make(labels)
@@ -297,6 +309,53 @@ func decodeBucket[T score.Score](dec *gob.Decoder, intern map[string]metadata.Ob
 		b.labels[group] = labels
 	}
 	return b, nil
+}
+
+// Check both representations of a score before exposing a restored view.
+// A pending fine-index patch may refer to an unchanged published aggregate.
+func (b *bucketData[T]) validateScores(base *bucketData[T], fine bool, mode score.Mode) error {
+	for group, scores := range b.scores {
+		if len(scores) == 0 {
+			return ErrCheckpoint
+		}
+		if fine {
+			for key := range scores {
+				if len(b.samples[group][key]) == 0 {
+					return ErrCheckpoint
+				}
+			}
+		}
+	}
+	for group, keys := range b.samples {
+		if !fine || len(keys) == 0 {
+			return ErrCheckpoint
+		}
+		for key, rows := range keys {
+			prior, found := base.lookup(group, key)
+			want, updated := b.lookup(group, key)
+			if !updated {
+				want = prior // e.g. a MAX patch that did not change the minute
+			}
+			if (!updated && !found) || len(rows) == 0 {
+				return ErrCheckpoint
+			}
+			for _, row := range rows {
+				if row.Offset >= millisecondsPerMinute || math.IsNaN(float64(row.Value)) || math.IsInf(float64(row.Value), 0) {
+					return ErrCheckpoint
+				}
+				if mode == score.Sum {
+					prior += row.Value
+				} else if !found || row.Value > prior {
+					prior = row.Value
+				}
+				found = true
+			}
+			if prior != want {
+				return ErrCheckpoint
+			}
+		}
+	}
+	return nil
 }
 
 func (r *Store[T, S]) restoreAttributes() error {
