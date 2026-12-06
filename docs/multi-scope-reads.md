@@ -48,4 +48,4 @@ A replacement process can serve the same cut if it is ready and can reconstruct 
 
 The versioned handle carries its scope and revision vector and an HMAC. It requires no per-handle database records. Preserve the registry's private `chronorank_registry.handle_signer` row when migrating a deployment. Its key is loaded at gateway startup. Treat handle contents as readable and use the deployment's ordinary authorization controls for access.
 
-[Single-scope certified queries](certified-queries.md)
+[Two-scope HA diagram](ha-query.svg) · [Millisecond Top-K and single-key walkthrough](architecture.md#managed-query-consistency) · [Single-scope certified queries](certified-queries.md)

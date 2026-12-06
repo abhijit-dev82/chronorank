@@ -2,9 +2,9 @@
 
 Run two query pods and two independently warmed workers for each logical shard. Both query pods use the same writable PostgreSQL database for membership. A worker may renew its lease through either pod. Clients send the usual HTTP request to the query Service.
 
-![In managed v2, two query pods share PostgreSQL. Kafka partitions map to two owners with two warm replicas each. A Top-K request retries within its shard and merges one board per owner. A single-key request retries only within the key's owner.](../../docs/ha-query.svg)
+![Two query pods share a signed two-scope handle. A replacement worker rebuilds east E42 from a PostgreSQL checkpoint. Top-2 merges by scope and the pine lookup uses east E42 and west W17.](../../docs/ha-query.svg)
 
-[Open the managed routing diagram](../../docs/ha-query.svg) · [Set up partition ownership](../../services/ownership/README.md) · [Issue certified v2 queries](../../docs/certified-queries.md) · [Follow a sample through the rings](../../docs/ring-ranking.svg)
+[Open the millisecond query and recovery diagram](../../docs/ha-query.svg) · [Set up partition ownership](../../services/ownership/README.md) · [Issue certified v2 queries](../../docs/certified-queries.md) · [Follow a sample through the rings](../../docs/ring-ranking.svg)
 
 ## Legacy v1 Kubernetes example
 
