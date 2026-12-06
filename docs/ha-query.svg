@@ -1,10 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1100" viewBox="0 0 1200 1100" role="img" aria-labelledby="title desc">
-  <title id="title">ChronoRank HA topology and Top-K failover</title>
-  <desc id="desc">Two query pods share a writable PostgreSQL registry. Both replicas of each shard independently consume their entire Kafka topic. Workers heartbeat through the registry Service. After query pod 1 stops, a new HTTP request reaches query pod 2. It reads the registry and asks shards A and B in parallel. Worker A0 fails mid-call. A1 replies with amber 19 and B0 replies with green 30. B1 receives no query. Pod 2 merges one board per shard, rechecks membership and leases, and returns green 30 then amber 19.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="1384" viewBox="0 0 1200 1384" role="img" aria-labelledby="title desc">
+  <title id="title">ChronoRank HA topology, worker rings and Top-K failover</title>
+  <desc id="desc">Two query pods share a writable PostgreSQL registry. Both replicas of each shard independently consume their entire Kafka topic. Workers heartbeat through the registry Service. When configured for four hours of retention and 5-, 15- and 30-minute rings, each replica maintains 48, 16 and 8 primary slots per group, plus one overflow slot per level. At 10:17 UTC one observation updates slots 27, 9 and 4. After query pod 1 stops, a new HTTP request reaches query pod 2. It reads the registry and asks shards A and B in parallel. Worker A0 fails mid-call. A1 replies with amber 19 and B0 replies with green 30. B1 receives no query. Pod 2 merges one board per shard, rechecks membership and leases, and returns green 30 then amber 19.</desc>
   <defs>
     <marker id="rpc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 9 5 0 10z" fill="#345771"/></marker>
     <marker id="feed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 9 5 0 10z" fill="#137664"/></marker>
     <marker id="reg" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 9 5 0 10z" fill="#745686"/></marker>
+    <!-- The circumference is four hours on every level. Slot zero starts at twelve o'clock. -->
+    <g id="ring-set" fill="none" stroke-width="14">
+      <g transform="rotate(-90)" stroke-dashoffset="-0.9">
+        <circle r="77" stroke="#d5e5ec" stroke-dasharray="8.279276 1.8"/>
+        <circle r="57" stroke="#b8d0d8" stroke-dasharray="20.583848 1.8"/>
+        <circle r="37" stroke="#97b8bf" stroke-dasharray="27.259732 1.8"/>
+      </g>
+      <g stroke="#096866">
+        <path d="M-30.296 70.789A77 77 0 0 1 -37.718 67.129"/>
+        <path d="M-22.642 52.310A57 57 0 0 1 -39.664 40.936"/>
+        <path d="M-.900 36.989A37 37 0 0 1 -25.519 26.792"/>
+      </g>
+    </g>
     <style>
       text {font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;fill:#163443}
       .title {font-size:39px;font-weight:720} .intro {font-size:19px;fill:#445e6c}
@@ -22,7 +35,7 @@
       .red {fill:#9c412c} .white {fill:#fff}
     </style>
   </defs>
-  <rect width="1200" height="1100" fill="#f3f7f7"/>
+  <rect width="1200" height="1384" fill="#f3f7f7"/>
   <text x="38" y="55" class="title">ChronoRank HA</text>
   <text x="39" y="85" class="intro">Two query pods share routing state. Two warm replicas independently maintain each shard’s ranking.</text>
 
@@ -60,13 +73,17 @@
   <rect x="485" y="174" width="369" height="142" rx="9" class="shard"/>
   <text x="505" y="202" class="label">Shard flows-a</text>
   <rect x="504" y="215" width="328" height="37" rx="5" class="worker"/><rect x="504" y="264" width="328" height="37" rx="5" class="worker"/>
-  <text x="520" y="240" class="body">flows-a-0</text><text x="813" y="240" class="small end">warm replica 0</text>
-  <text x="520" y="289" class="body">flows-a-1</text><text x="813" y="289" class="small end">warm replica 1</text>
+  <use xlink:href="#ring-set" transform="translate(527 234) scale(.16)"/>
+  <use xlink:href="#ring-set" transform="translate(527 283) scale(.16)"/>
+  <text x="551" y="240" class="body">flows-a-0</text><text x="813" y="240" class="small end">warm replica 0</text>
+  <text x="551" y="289" class="body">flows-a-1</text><text x="813" y="289" class="small end">warm replica 1</text>
   <rect x="485" y="333" width="369" height="142" rx="9" class="shard"/>
   <text x="505" y="361" class="label">Shard flows-b</text>
   <rect x="504" y="374" width="328" height="37" rx="5" class="worker"/><rect x="504" y="423" width="328" height="37" rx="5" class="worker"/>
-  <text x="520" y="399" class="body">flows-b-0</text><text x="813" y="399" class="small end">warm replica 0</text>
-  <text x="520" y="448" class="body">flows-b-1</text><text x="813" y="448" class="small end">warm replica 1</text>
+  <use xlink:href="#ring-set" transform="translate(527 393) scale(.16)"/>
+  <use xlink:href="#ring-set" transform="translate(527 442) scale(.16)"/>
+  <text x="551" y="399" class="body">flows-b-0</text><text x="813" y="399" class="small end">warm replica 0</text>
+  <text x="551" y="448" class="body">flows-b-1</text><text x="813" y="448" class="small end">warm replica 1</text>
 
   <rect x="958" y="226" width="194" height="64" rx="8" class="tealbox"/>
   <text x="1055" y="252" class="label center green">flows-a</text><text x="1055" y="276" class="small center">All partitions</text>
@@ -83,6 +100,34 @@
   <text x="581" y="542" class="body">Either query pod</text><path d="M728 536h36" class="lease"/>
   <text x="780" y="542" class="body">Shared PostgreSQL registry</text>
 
+  <rect x="23" y="590" width="1154" height="267" rx="14" class="panel"/>
+  <text x="46" y="629" class="head">Inside each warm replica</text>
+  <text x="46" y="656" class="body">With the rings backend, each active tenant and the all-tenant board have their own ring set.</text>
+  <use xlink:href="#ring-set" transform="translate(147 755)"/>
+  <text x="147" y="761" class="smhead center">4h</text>
+
+  <text x="272" y="694" class="smhead">Ring</text>
+  <text x="443" y="694" class="smhead">Slots</text>
+  <text x="526" y="694" class="smhead">Bucket updated at 10:17 UTC</text>
+  <path d="M272 704h487" stroke="#d0dedb"/>
+  <g class="body">
+    <circle cx="279" cy="725" r="6" fill="#d5e5ec"/>
+    <text x="296" y="731">5m · outer</text><text x="443" y="731">48</text><text x="526" y="731">#27   ·   10:15–10:20</text>
+    <circle cx="279" cy="763" r="6" fill="#b8d0d8"/>
+    <text x="296" y="769">15m · middle</text><text x="443" y="769">16</text><text x="526" y="769">#9   ·   10:15–10:30</text>
+    <circle cx="279" cy="801" r="6" fill="#97b8bf"/>
+    <text x="296" y="807">30m · inner</text><text x="443" y="807">8</text><text x="526" y="807">#4   ·   10:00–10:30</text>
+  </g>
+  <text x="272" y="839" class="small">Each ring also has one overflow slot.</text>
+
+  <path d="M779 682v147" stroke="#d0dedb"/>
+  <text x="804" y="695" class="label">Three slot updates per group</text>
+  <text x="804" y="725" class="body">Dark teal marks the three updated buckets.</text>
+  <text x="804" y="754" class="body">An aligned query reads a published slot.</text>
+  <text x="804" y="783" class="body">Other intervals use 5m totals and scan</text>
+  <text x="804" y="807" class="body">timestamped events in partial edge buckets.</text>
+
+  <g transform="translate(0 284)">
   <rect x="23" y="590" width="1154" height="486" rx="14" class="panel"/>
   <text x="46" y="632" class="head">One request during a worker failure</text>
   <rect x="47" y="653" width="1105" height="69" rx="7" class="bluebox"/>
@@ -114,4 +159,5 @@
   <text x="914" y="957" class="smhead white">HTTP 200 to client</text>
   <text x="914" y="990" class="label white">1. green</text><text x="1127" y="990" class="label end white">30</text>
   <text x="914" y="1024" class="label white">2. amber</text><text x="1127" y="1024" class="label end white">19</text>
+  </g>
 </svg>

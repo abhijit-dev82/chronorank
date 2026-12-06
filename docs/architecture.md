@@ -4,9 +4,9 @@ ChronoRank has two entry points. Use `Engine` for aligned leaderboards and rolli
 
 ## From ring updates to a scope’s Top-K
 
-![One sample updates the 5m, 15m and 30m rings. After a flush, two shards serve a rolling 15m query and the gateway returns C with 10 and A with 9.](ring-ranking.svg)
+![Three concentric rings cover four hours. A 10:17 sample updates slots 27, 9 and 4. The query reads the aligned 15m slot or combines four 5m buckets for a rolling Top-K.](ring-ranking.svg)
 
-This example uses `-engine rings -retention 4h -periods 5m,15m,30m`. The highlighted cells contain the same event at three resolutions. Each row shows its own ring indices across the same half hour. The worker maintains one hierarchy per active tenant and one for all tenants. [Full-size diagram](ring-ranking.svg) · [Ring writes and publication](../internal/ring/ring.go)
+This example uses `-engine rings -retention 4h -periods 5m,15m,30m`. Read the wheel clockwise from 08:00 UTC. The outer ring has 48 five-minute slots, the middle ring has 16 fifteen-minute slots, and the inner ring has eight thirty-minute slots. The writer adds the 10:17 contribution directly to slots **27, 9 and 4**. The rows beside the wheel expand 10:00–10:30 to show how those slots line up. Each warm replica maintains its own hierarchy for each active tenant and one for all tenants. [Full-size diagram](ring-ranking.svg) · [Placement inside an HA worker](ha-query.svg) · [Ring writes and publication](../internal/ring/ring.go)
 
 For the query ending at 10:32 UTC, shard 1 sums A’s contributions at 10:17 and 10:26 to get 9. B contributes 8 at 10:31. On shard 2, C contributes 10 at 10:21 and D contributes 5 at 10:25. Each key belongs to exactly one shard in the scope. The gateway takes C from shard 2, then A from shard 1, and returns those two entries. For an aligned 15-minute query ending at 10:30, B’s 10:31 contribution falls outside the interval and shard 1 reads A’s score of 9 directly from its cached slot. [Window lookup](../internal/ring/reader.go) · [Shard merge](../internal/topk/heap.go)
 

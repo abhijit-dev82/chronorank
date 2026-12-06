@@ -98,9 +98,9 @@ Supply the same metadata on every observation for a retained key, including late
 
 ## Arbitrary-endpoint engine
 
-![A four-hour retention horizon with 15-minute, hourly, and four-hour ring levels and their overflow slots](docs/ring-layout.svg)
+![A four-hour wheel of 5m, 15m and 30m rings, the slots updated by a 10:17 sample, and the path from published slots to a distributed Top-K.](docs/ring-ranking.svg)
 
-A write updates the score for its key in one UTC-aligned slot at every configured resolution. The finest slot also records the event timestamp. On flush, the writer detaches changed score maps. The publisher computes Top-K for each changed slot using a bounded heap and atomically exposes the complete generation. Aligned reads return a cached leaderboard. A rolling query with partial edges uses the base slots' raw events to include exactly the contributions inside the requested interval. [Diagram of 5m, 15m and 30m writes and a two-shard Top-K query](docs/ring-ranking.svg) · [Worked rankings, rollover and memory ownership](docs/architecture.md)
+A write updates the score for its key in one UTC-aligned slot at every configured resolution. The finest slot also records the event timestamp. On flush, the writer detaches changed score maps. The publisher computes Top-K for each changed slot using a bounded heap and atomically exposes the complete generation. Aligned reads return a cached leaderboard. A rolling query with partial edges uses the base slots' raw events to include exactly the contributions inside the requested interval. [Full-size ring hierarchy](docs/ring-ranking.svg) · [Rollover and overflow diagram](docs/ring-layout.svg) · [Worked rankings and memory ownership](docs/architecture.md)
 
 Go's internal `timeseries` package uses multiple resolutions and documents approximate range totals at partial bucket boundaries. The Go `topk/sliding` package uses a HeavyKeeper sketch for approximate frequency ranking. Chronorank retains per-key totals and timestamped contributions to support exact event inclusion for signed scores and late arrivals. [Go time series](https://pkg.go.dev/golang.org/x/net/internal/timeseries) · [Sliding HeavyKeeper](https://pkg.go.dev/github.com/keilerkonzept/topk/sliding)
 

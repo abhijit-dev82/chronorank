@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="1220" viewBox="0 0 1120 1220" role="img" aria-labelledby="title desc">
-  <title id="title">ChronoRank ring updates and Top-K queries</title>
-  <desc id="desc">With four hours of retention, a sample at 10:17 adds seven to key A in one slot of each 5-, 15- and 30-minute ring. A flush publishes immutable ranked snapshots. For a rolling 15-minute query ending at 10:32, each worker combines full 5-minute score maps and timestamp-filtered edge events. The gateway merges the two selected shards' sorted lists and returns C with 10 and A with 9.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="1402" viewBox="0 0 1120 1402" role="img" aria-labelledby="title desc">
+  <title id="title">Hierarchical ring buffers and Top-K queries</title>
+  <desc id="desc">Three concentric rings share a four-hour clock, with 48 outer five-minute slots, 16 middle fifteen-minute slots and 8 inner thirty-minute slots. A sample at 10:17 adds seven to A in slots 27, 9 and 4. A strip expands the matching half hour at each resolution. A flush publishes immutable ranked snapshots. For a rolling 15-minute query ending at 10:32, each worker combines full 5-minute score maps and timestamp-filtered edge events. The gateway merges the two selected shards' sorted lists and returns C with 10 and A with 9.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 9 5 0 10z" fill="#496775"/></marker>
     <style>
@@ -17,38 +17,95 @@
       .arrow {stroke:#496775;stroke-width:2;fill:none;marker-end:url(#arrow)}
     </style>
   </defs>
-  <rect width="1120" height="1220" fill="#f5f8f8"/>
-  <text x="36" y="54" class="title">From one sample to a scope’s Top-K</text>
+  <rect width="1120" height="1402" fill="#f5f8f8"/>
+  <text x="36" y="54" class="title">How hierarchical rings produce a Top-K</text>
   <text x="37" y="87" class="intro">ChronoRank ring backend  ·  4-hour retention  ·  5m, 15m and 30m periods  ·  SUM  ·  UTC</text>
 
-  <rect x="26" y="112" width="1068" height="345" rx="14" class="panel"/>
-  <text x="49" y="151" class="head">The writer updates one slot at each resolution</text>
-  <text x="49" y="181" class="sub">One group on shard 1</text>
-  <rect x="623" y="161" width="170" height="31" rx="6" fill="#d1ebe5"/>
-  <text x="708" y="182" class="cell center teal">10:17  ·  A +7</text>
-  <path d="M708 192v24" class="arrow"/>
+  <rect x="26" y="112" width="1068" height="506" rx="14" class="panel"/>
+  <text x="49" y="151" class="head">One sample updates three ring levels</text>
+  <text x="49" y="180" class="sub">One worker, one group. The writer adds 7 to A in every highlighted slot.</text>
+  <rect x="803" y="128" width="262" height="38" rx="8" fill="#d1ebe5"/>
+  <text x="934" y="153" class="label center teal">10:17 UTC  ·  A +7</text>
 
+  <!-- Each turn spans four hours. Slot zero begins at twelve o'clock. -->
+  <g transform="translate(229 366)">
+    <g aria-label="5 minutes, 48 primary slots, slot 27 highlighted">
+      <circle r="127" stroke="#d5e5ec" stroke-width="26" fill="none"/>
+      <path d="M-48.6 117.33 A127 127 0 0 1 -63.5 109.99" fill="none" stroke="#096866" stroke-width="26"/>
+      <path d="M0 -114L0 -140 M14.88 -113.02L18.27 -138.8 M29.51 -110.12L36.23 -135.23 M43.63 -105.32L53.58 -129.34 M57 -98.73L70 -121.24 M69.4 -90.44L85.23 -111.07 M80.61 -80.61L98.99 -98.99 M90.44 -69.4L111.07 -85.23
+               M98.73 -57L121.24 -70 M105.32 -43.63L129.34 -53.58 M110.12 -29.51L135.23 -36.23 M113.02 -14.88L138.8 -18.27 M114 0L140 0 M113.02 14.88L138.8 18.27 M110.12 29.51L135.23 36.23 M105.32 43.63L129.34 53.58
+               M98.73 57L121.24 70 M90.44 69.4L111.07 85.23 M80.61 80.61L98.99 98.99 M69.4 90.44L85.23 111.07 M57 98.73L70 121.24 M43.63 105.32L53.58 129.34 M29.51 110.12L36.23 135.23 M14.88 113.02L18.27 138.8
+               M0 114L0 140 M-14.88 113.02L-18.27 138.8 M-29.51 110.12L-36.23 135.23 M-43.63 105.32L-53.58 129.34 M-57 98.73L-70 121.24 M-69.4 90.44L-85.23 111.07 M-80.61 80.61L-98.99 98.99 M-90.44 69.4L-111.07 85.23
+               M-98.73 57L-121.24 70 M-105.32 43.63L-129.34 53.58 M-110.12 29.51L-135.23 36.23 M-113.02 14.88L-138.8 18.27 M-114 0L-140 0 M-113.02 -14.88L-138.8 -18.27 M-110.12 -29.51L-135.23 -36.23 M-105.32 -43.63L-129.34 -53.58
+               M-98.73 -57L-121.24 -70 M-90.44 -69.4L-111.07 -85.23 M-80.61 -80.61L-98.99 -98.99 M-69.4 -90.44L-85.23 -111.07 M-57 -98.73L-70 -121.24 M-43.63 -105.32L-53.58 -129.34 M-29.51 -110.12L-36.23 -135.23 M-14.88 -113.02L-18.27 -138.8" fill="none" stroke="white" stroke-width="1.6"/>
+    </g>
+    <g aria-label="15 minutes, 16 primary slots, slot 9 highlighted">
+      <circle r="95" stroke="#b8d0d8" stroke-width="26" fill="none"/>
+      <path d="M-36.35 87.77 A95 95 0 0 1 -67.18 67.18" fill="none" stroke="#096866" stroke-width="26"/>
+      <path d="M0 -82L0 -108 M31.38 -75.76L41.33 -99.78 M57.98 -57.98L76.37 -76.37 M75.76 -31.38L99.78 -41.33 M82 0L108 0 M75.76 31.38L99.78 41.33 M57.98 57.98L76.37 76.37 M31.38 75.76L41.33 99.78
+               M0 82L0 108 M-31.38 75.76L-41.33 99.78 M-57.98 57.98L-76.37 76.37 M-75.76 31.38L-99.78 41.33 M-82 0L-108 0 M-75.76 -31.38L-99.78 -41.33 M-57.98 -57.98L-76.37 -76.37 M-31.38 -75.76L-41.33 -99.78" fill="none" stroke="white" stroke-width="1.6"/>
+    </g>
+    <g aria-label="30 minutes, 8 primary slots, slot 4 highlighted">
+      <circle r="63" stroke="#97b8bf" stroke-width="26" fill="none"/>
+      <path d="M0 63 A63 63 0 0 1 -44.55 44.55" fill="none" stroke="#096866" stroke-width="26"/>
+      <path d="M0 -50L0 -76 M35.36 -35.36L53.74 -53.74 M50 0L76 0 M35.36 35.36L53.74 53.74 M0 50L0 76 M-35.36 35.36L-53.74 53.74 M-50 0L-76 0 M-35.36 -35.36L-53.74 -53.74" fill="none" stroke="white" stroke-width="1.6"/>
+    </g>
+    <text x="0" y="-2" class="head center">4h</text>
+    <text x="0" y="19" class="small center">per turn</text>
+  </g>
+  <g class="time">
+    <text x="229" y="213" class="center">08:00 / 12:00</text>
+    <text x="379" y="371">09:00</text>
+    <text x="229" y="529" class="center">10:00</text>
+    <text x="79" y="371" class="end">11:00</text>
+  </g>
+  <path d="M448 205V528" stroke="#d5e0e2"/>
+
+  <text x="475" y="219" class="label">The same half hour, unrolled</text>
   <g class="time center">
-    <text x="266" y="211">10:00</text><text x="396" y="211">10:05</text><text x="526" y="211">10:10</text>
-    <text x="656" y="211">10:15</text><text x="786" y="211">10:20</text><text x="916" y="211">10:25</text><text x="1046" y="211">10:30</text>
+    <text x="632" y="252">10:00</text><text x="848" y="252">10:15</text>
+    <text x="1062" y="252">10:30</text>
   </g>
-  <text x="49" y="248" class="label">5-minute ring</text><text x="49" y="268" class="small">48 primary slots</text>
-  <g>
-    <rect x="266" y="225" width="127" height="46" rx="5" class="base"/><rect x="396" y="225" width="127" height="46" rx="5" class="base"/>
-    <rect x="526" y="225" width="127" height="46" rx="5" class="base"/><rect x="656" y="225" width="127" height="46" rx="5" class="hit"/>
-    <rect x="786" y="225" width="127" height="46" rx="5" class="base"/><rect x="916" y="225" width="130" height="46" rx="5" class="base"/>
-    <g class="cell center"><text x="330" y="254">24</text><text x="460" y="254">25</text><text x="590" y="254">26</text>
-      <text x="720" y="254" class="lite">27  ·  A +7</text><text x="850" y="254">28</text><text x="980" y="254">29</text></g>
+  <g aria-label="5 minutes, half-hour detail">
+    <text x="475" y="286" class="label">Outer · 5m</text>
+    <text x="475" y="307" class="small">48 primary slots</text>
+    <rect x="632" y="265" width="69" height="46" rx="4" fill="#d5e5ec"/>
+    <text x="666.5" y="294" class="cell center">24</text>
+    <rect x="704" y="265" width="69" height="46" rx="4" fill="#d5e5ec"/>
+    <text x="738.5" y="294" class="cell center">25</text>
+    <rect x="776" y="265" width="69" height="46" rx="4" fill="#d5e5ec"/>
+    <text x="810.5" y="294" class="cell center">26</text>
+    <rect x="848" y="265" width="69" height="46" rx="4" fill="#096866"/>
+    <text x="882.5" y="294" class="cell center lite">27</text>
+    <rect x="920" y="265" width="69" height="46" rx="4" fill="#d5e5ec"/>
+    <text x="954.5" y="294" class="cell center">28</text>
+    <rect x="992" y="265" width="69" height="46" rx="4" fill="#d5e5ec"/>
+    <text x="1026.5" y="294" class="cell center">29</text>
   </g>
-  <text x="49" y="305" class="label">15-minute ring</text><text x="49" y="325" class="small">16 primary slots</text>
-  <rect x="266" y="282" width="387" height="46" rx="5" class="base"/><rect x="656" y="282" width="390" height="46" rx="5" class="hit"/>
-  <text x="459" y="312" class="cell center">8</text><text x="851" y="312" class="cell center lite">Slot 9  ·  A +7</text>
-  <text x="49" y="362" class="label">30-minute ring</text><text x="49" y="382" class="small">8 primary slots</text>
-  <rect x="266" y="339" width="780" height="46" rx="5" class="hit"/>
-  <text x="656" y="369" class="cell center lite">Slot 4  ·  A +7</text>
-  <text x="49" y="415" class="sub">Each highlighted slot updates its score map and becomes dirty. The 5m base also appends the event.</text>
-  <text x="49" y="438" class="small">Indices repeat every 4h. Each slot carries its bucket start, and each level has one extra slot for the retained edge.</text>
+  <g aria-label="15 minutes, half-hour detail">
+    <text x="475" y="358" class="label">Middle · 15m</text>
+    <text x="475" y="379" class="small">16 primary slots</text>
+    <rect x="632" y="337" width="213" height="46" rx="4" fill="#b8d0d8"/>
+    <text x="738.5" y="366" class="cell center">8</text>
+    <rect x="848" y="337" width="213" height="46" rx="4" fill="#096866"/>
+    <text x="954.5" y="366" class="cell center lite">9</text>
+  </g>
+  <g aria-label="30 minutes, half-hour detail">
+    <text x="475" y="430" class="label">Inner · 30m</text>
+    <text x="475" y="451" class="small">8 primary slots</text>
+    <rect x="632" y="409" width="429" height="46" rx="4" fill="#096866"/>
+    <text x="846.5" y="438" class="cell center lite">4</text>
+  </g>
+  <text x="475" y="493" class="sub">One 30m bucket spans two 15m and six 5m buckets.</text>
+  <text x="475" y="519" class="small">Numbers are physical slot indices. Each row is a separate array.</text>
 
+  <path d="M49 546H1070" stroke="#d5e0e2"/>
+  <text x="49" y="574" class="cell">In a slot</text>
+  <text x="49" y="598" class="small">UTC bucket start and key totals. The 5m ring also keeps events.</text>
+  <text x="577" y="574" class="cell">At wraparound</text>
+  <text x="577" y="598" class="small">Each ring has one overflow slot for a still-retained older bucket.</text>
+
+  <g transform="translate(0 161)">
   <rect x="26" y="474" width="1068" height="183" rx="14" class="panel"/>
   <text x="49" y="512" class="head">A flush publishes one consistent view of all levels</text>
   <rect x="49" y="533" width="300" height="101" rx="8" class="box"/>
@@ -66,7 +123,7 @@
   <rect x="26" y="674" width="1068" height="319" rx="14" class="panel"/>
   <text x="49" y="714" class="head">Each queried shard computes its local Top-K</text>
   <text x="49" y="751" class="label">15m ending at 10:30</text>
-  <text x="285" y="751" class="sub">[10:15, 10:30) matches one 15m slot. Return its cached ranking in O(1).</text>
+  <text x="285" y="751" class="sub">[10:15, 10:30) matches slot 9 in the 15m ring. Read its cached Top-K in O(1).</text>
   <path d="M49 771H1070" stroke="#d5e0e2"/>
   <text x="49" y="803" class="label">15m ending at 10:32</text>
   <text x="285" y="803" class="sub">[10:17, 10:32) crosses four 5m slots. Combine the contributions below.</text>
@@ -76,15 +133,15 @@
   <rect x="558" y="828" width="300" height="81" rx="6" fill="#def0ec" stroke="#93bcb2"/>
   <rect x="861" y="828" width="210" height="81" rx="6" fill="#fff0ce" stroke="#ce9a4d"/>
   <g class="center">
-    <text x="151" y="854" class="cell warm">10:17–10:20</text><text x="151" y="879" class="small">Scan edge events</text><text x="151" y="898" class="small">A +7 at 10:17</text>
-    <text x="405" y="854" class="cell teal">10:20–10:25</text><text x="405" y="879" class="small">Use all key totals</text><text x="405" y="898" class="small">Empty in this example</text>
-    <text x="708" y="854" class="cell teal">10:25–10:30</text><text x="708" y="879" class="small">Use all key totals</text><text x="708" y="898" class="small">A +2 at 10:26</text>
-    <text x="966" y="854" class="cell warm">10:30–10:32</text><text x="966" y="879" class="small">Scan edge events</text><text x="966" y="898" class="small">B +8 at 10:31</text>
+    <text x="151" y="854" class="cell warm">10:17–10:20</text><text x="151" y="879" class="small">Scan slot 27 events</text><text x="151" y="898" class="small">A +7 at 10:17</text>
+    <text x="405" y="854" class="cell teal">10:20–10:25</text><text x="405" y="879" class="small">Use slot 28 totals</text><text x="405" y="898" class="small">Empty in this example</text>
+    <text x="708" y="854" class="cell teal">10:25–10:30</text><text x="708" y="879" class="small">Use slot 29 totals</text><text x="708" y="898" class="small">A +2 at 10:26</text>
+    <text x="966" y="854" class="cell warm">10:30–10:32</text><text x="966" y="879" class="small">Scan slot 30 events</text><text x="966" y="898" class="small">B +8 at 10:31</text>
   </g>
   <text x="49" y="943" class="label">Shard 1 totals</text><text x="220" y="943" class="sub">A = 7 + 2 = 9, B = 8. Rank after combining all keys in the interval.</text>
   <text x="49" y="971" class="small">The start is inclusive and the end is exclusive. An event at 10:32 belongs to a later query.</text>
 
-  <rect x="26" y="1010" width="1068" height="187" rx="14" class="panel"/>
+  <rect x="26" y="1010" width="1068" height="208" rx="14" class="panel"/>
   <text x="49" y="1048" class="head">The gateway merges one list per shard in the requested scope</text>
   <text x="49" y="1080" class="mono">GET /v1/top?scope=fabric-a&amp;window=15m&amp;k=2</text>
   <text x="49" y="1121" class="label">Gateway</text><text x="49" y="1146" class="small">Pins end to 10:32 UTC</text>
@@ -93,7 +150,9 @@
   <text x="334" y="1119" class="cell">gRPC · Shard 1</text><text x="603" y="1119" class="cell end">A 9, B 8</text>
   <text x="334" y="1163" class="cell">gRPC · Shard 2</text><text x="603" y="1163" class="cell end">C 10, D 5</text>
   <path d="M635 1113h29v22m-29 23h29v-23" stroke="#496775" stroke-width="2" fill="none"/><path d="M664 1135h34" class="arrow"/>
-  <rect x="708" y="1096" width="363" height="79" rx="8" class="hit"/>
+  <rect x="708" y="1096" width="363" height="100" rx="8" class="hit"/>
   <text x="728" y="1125" class="label lite">Merged Top-2</text>
   <text x="728" y="1156" class="label lite">1. C  ·  10</text><text x="895" y="1156" class="label lite">2. A  ·  9</text>
+  <text x="728" y="1181" class="small lite">Each winner carries its fixed metadata.</text>
+  </g>
 </svg>

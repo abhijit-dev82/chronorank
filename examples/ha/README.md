@@ -2,9 +2,9 @@
 
 Run two query pods and two independently warmed workers for each logical shard. Both query pods use the same writable PostgreSQL database for membership. A worker may renew its lease through either pod. Clients send the usual HTTP request to the query Service.
 
-![Both query pods share PostgreSQL and each pair of workers consumes one Kafka topic. The failure trace shows pod 2 retrying one worker and merging two shard replies.](../../docs/ha-query.svg)
+![Two query pods share PostgreSQL. Each warm replica consumes its shard’s Kafka topic and can maintain its own 5m, 15m and 30m rings. Pod 2 retries a failed replica and merges one result per shard.](../../docs/ha-query.svg)
 
-[Open the full-size diagram](../../docs/ha-query.svg) · [Cross-gateway failover test](../../services/cmd/rankquery/ha_integration_test.go)
+[Open the full-size diagram](../../docs/ha-query.svg) · [Follow a sample through the rings](../../docs/ring-ranking.svg) · [Cross-gateway failover test](../../services/cmd/rankquery/ha_integration_test.go)
 
 Each worker runs the normal database restore and independently reads **every partition** of its shard's Kafka topic. Give siblings the same scope, shard ID, topic, projection, periods and retention. Give each its own stable replica ID and directly addressable gRPC endpoint. The registry distinguishes successive processes with the same replica ID using a fresh instance ID. Logical shards within a scope must own disjoint ranking keys.
 
