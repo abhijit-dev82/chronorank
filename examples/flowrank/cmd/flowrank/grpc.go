@@ -97,7 +97,7 @@ func (w *rankingWorker) TopK(ctx context.Context, q *workerv1.TopKRequest) (*wor
 	}
 	for i := range response.Entries {
 		entry := top.At(i)
-		response.Entries[i] = &workerv1.RankEntry{Key: &entry.Key, Score: &entry.Score}
+		response.Entries[i] = &workerv1.RankEntry{Key: &entry.Key, Score: &entry.Score, MetadataJson: entry.Metadata.Bytes()}
 	}
 	return response, nil
 }

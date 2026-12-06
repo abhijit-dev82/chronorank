@@ -74,10 +74,27 @@ if err := r.Publish(end); err != nil { return err }
 view := r.View()
 five, err := view.Top("east", 5*time.Minute)
 if err != nil { return err }
-fmt.Println(five.At(0)) // {checkout 50}
+entry := five.At(0)
+fmt.Println(entry.Key, entry.Score) // checkout 50
 ```
 
 Integer SUM updates running totals as minutes enter and leave each window. MAX and floating-point SUM recompute from retained minute aggregates at publication. A bounded heap selects the best K entries. Holding a view pins one atomic publication across every group and window. A publication may briefly delay writers while readers use the previous view. [Runnable grouped example](pkg/chronorank/minute_example_test.go)
+
+## Return fixed metadata with a ranked key
+
+Both engines accept an optional JSON object describing the entity being ranked. For example, a flow can carry its protocol, destination port and endpoint labels. Embedded Go callers can parse the object once and reuse the immutable value on subsequent observations.
+
+```go
+labels, err := chronorank.ParseMetadata([]byte(`{"protocol":"tcp","destination_port":443}`))
+if err != nil { return err }
+err = engine.Write(chronorank.Event[int64]{At: at, Key: flowID, Score: bytes, Metadata: labels})
+```
+
+After publication, `snapshot.At(i).Metadata.Bytes()` returns a caller-owned copy of the winning key's JSON. Ranking still uses score and key. A held snapshot retains its original metadata through eviction, and the shard merger carries each winner's object through to the response.
+
+The writer shares the encoded object across observations of the same key. Raw ring buckets hold references for their annotated keys. The minute ranker keeps one metadata index per group that uses metadata. The published [capacity measurements](docs/capacity.md) used unannotated samples.
+
+Supply the same metadata on every observation for a retained key, including late events. The minute ranker compares keys within each group. A different object, or switching between absence and presence, returns `ErrMetadataConflict` before that observation updates the score. After the last observation expires, the key can receive new metadata. Object member order and whitespace are ignored, array order and JSON number spellings are preserved. [Kafka input and HTTP examples](examples/flowrank/README.md#ranked-entry-metadata)
 
 ## Arbitrary-endpoint engine
 
@@ -125,7 +142,8 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println(leaders.At(0)) // {red 11}
+	entry := leaders.At(0)
+	fmt.Println(entry.Key, entry.Score) // red 11
 }
 ```
 

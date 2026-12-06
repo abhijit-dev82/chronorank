@@ -311,7 +311,11 @@ func fetch(ctx context.Context, client workerv1.RankingWorkerClient, req *worker
 		if e == nil || e.Key == nil || e.Score == nil {
 			return nil, &workerError{http.StatusBadGateway, "worker entry requires a key and score"}
 		}
-		entries[i] = chronorank.RankEntry[int64]{Key: *e.Key, Score: *e.Score}
+		metadata, err := chronorank.ParseMetadata(e.MetadataJson)
+		if err != nil {
+			return nil, &workerError{http.StatusBadGateway, "invalid worker entry metadata"}
+		}
+		entries[i] = chronorank.RankEntry[int64]{Key: *e.Key, Score: *e.Score, Metadata: metadata}
 		if i > 0 {
 			prev := entries[i-1]
 			if prev.Score < *e.Score || prev.Score == *e.Score && prev.Key >= *e.Key {

@@ -397,8 +397,11 @@ func (x *TopKResponse) GetInstanceId() string {
 type RankEntry struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Presence lets the gateway distinguish an omitted value from "" or zero.
-	Key           *string `protobuf:"bytes,1,opt,name=key,proto3,oneof" json:"key,omitempty"`
-	Score         *int64  `protobuf:"varint,2,opt,name=score,proto3,oneof" json:"score,omitempty"`
+	Key   *string `protobuf:"bytes,1,opt,name=key,proto3,oneof" json:"key,omitempty"`
+	Score *int64  `protobuf:"varint,2,opt,name=score,proto3,oneof" json:"score,omitempty"`
+	// Immutable attributes of this key, encoded as a UTF-8 JSON object.
+	// Empty bytes mean the observation had no metadata.
+	MetadataJson  []byte `protobuf:"bytes,3,opt,name=metadata_json,json=metadataJson,proto3" json:"metadata_json,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -447,6 +450,13 @@ func (x *RankEntry) GetScore() int64 {
 	return 0
 }
 
+func (x *RankEntry) GetMetadataJson() []byte {
+	if x != nil {
+		return x.MetadataJson
+	}
+	return nil
+}
+
 var File_api_worker_v1_worker_proto protoreflect.FileDescriptor
 
 const file_api_worker_v1_worker_proto_rawDesc = "" +
@@ -484,10 +494,11 @@ const file_api_worker_v1_worker_proto_rawDesc = "" +
 	"\n" +
 	"replica_id\x18\x06 \x01(\tR\treplicaId\x12\x1f\n" +
 	"\vinstance_id\x18\a \x01(\tR\n" +
-	"instanceId\"O\n" +
+	"instanceId\"t\n" +
 	"\tRankEntry\x12\x15\n" +
 	"\x03key\x18\x01 \x01(\tH\x00R\x03key\x88\x01\x01\x12\x19\n" +
-	"\x05score\x18\x02 \x01(\x03H\x01R\x05score\x88\x01\x01B\x06\n" +
+	"\x05score\x18\x02 \x01(\x03H\x01R\x05score\x88\x01\x01\x12#\n" +
+	"\rmetadata_json\x18\x03 \x01(\fR\fmetadataJsonB\x06\n" +
 	"\x04_keyB\b\n" +
 	"\x06_score2^\n" +
 	"\rRankingWorker\x12M\n" +

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
 	"github.com/segmentio/kafka-go"
 )
 
@@ -105,7 +106,7 @@ func decodeSample(format string, msg kafka.Message) (sample, error) {
 			return sample{}, err
 		}
 	case "protobuf":
-		var seenAt, seenTenant, seenFlow bool
+		var seenAt, seenTenant, seenFlow, seenMetadata bool
 		for _, h := range msg.Headers {
 			switch h.Key {
 			case "at":
@@ -128,6 +129,16 @@ func decodeSample(format string, msg kafka.Message) (sample, error) {
 					return sample{}, errors.New("duplicate flow header")
 				}
 				seenFlow, s.Flow = true, string(h.Value)
+			case "metadata":
+				if seenMetadata || len(h.Value) == 0 {
+					return sample{}, errors.New("duplicate or empty metadata header")
+				}
+				seenMetadata = true
+				m, err := chronorank.ParseMetadata(h.Value)
+				if err != nil {
+					return sample{}, err
+				}
+				s.Metadata = m
 			}
 		}
 	default:

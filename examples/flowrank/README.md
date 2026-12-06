@@ -72,6 +72,24 @@ Write the serialized `telemetry.Metric` directly as the Kafka value. Supply thre
 
 **Recovery and upgrades.** Run `-mode init` once against an existing archive before upgrading the archiver and workers. The migration preserves existing rows. New archive rows store the original Kafka value and format with routing metadata and the next offset. A restarted worker can choose another score field if every retained record supplies it. Older archive rows preserve the original byte score only. To switch fields, wait for those rows to leave retention or backfill from a source that has the field. Upgrade the gateway and readers before starting the new archiver or switching scores. Use one compatible producer schema throughout the retained history of a topic. Distribute the same descriptor-set file, selected field and unit to all workers serving a scope. The protobuf metric ID includes a SHA-256 digest of that file. Responses carry `metric_id` and the query service rejects conflicting worker selections.
 
+## Ranked entry metadata
+
+Send an optional top-level `metadata` object in JSON records. For a binary protobuf record, put the same JSON object in one UTF-8 Kafka header named `metadata`. The protobuf payload can keep its existing schema. For example, this JSON observation contributes three packets when the worker selects `counters.packets`.
+
+```json
+{"at":"2026-12-05T10:02:00Z","tenant":"blue","flow":"uplink-a","counters":{"packets":3},"metadata":{"rack":"r14","ports":[443,8443]}}
+```
+
+If that flow wins with 18 packets across six observations, the worker and the query gateway return this entry in `entries`.
+
+```json
+{"Key":"uplink-a","Score":18,"metadata":{"ports":[443,8443],"rack":"r14"}}
+```
+
+Include the same object on all records for a flow so the worker can rebuild from any retained offset. The all-tenant board combines identical flow keys across tenants, so their metadata must agree as well. Use a tenant-qualified flow key for separate identities. A record with conflicting metadata stops the worker with the offending offset. Unannotated flows retain their original response shape.
+
+Run `-mode init` before upgrading an existing archive. JSON metadata replays from the original payload. The new archiver preserves protobuf header metadata in the same transaction as the record and cursor. To start annotating existing keys, backfill their retained history or introduce the metadata after their unannotated observations age out. Older binary archive rows have no saved header.
+
 ## Route queries by scope
 
 ```text

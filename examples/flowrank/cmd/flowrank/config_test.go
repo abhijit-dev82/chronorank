@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
 	"github.com/segmentio/kafka-go"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
@@ -172,5 +173,37 @@ func TestTombstoneIsDistinctFromEmptyProtobufMessage(t *testing.T) {
 	}
 	if _, err := decodeSample("protobuf", kafka.Message{Headers: headers, Value: []byte{}}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMetadataFromJSONAndProtobufHeaders(t *testing.T) {
+	const fields = `{"rack":"r3","port":9007199254740993}`
+	want, err := chronorank.ParseMetadata([]byte(fields))
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers := []kafka.Header{
+		{Key: "at", Value: []byte("2026-01-01T00:00:00Z")},
+		{Key: "tenant", Value: []byte("blue")}, {Key: "flow", Value: []byte("a")},
+		{Key: "metadata", Value: []byte(fields)},
+	}
+	for format, msg := range map[string]kafka.Message{
+		"json":     {Value: []byte(`{"at":"2026-01-01T00:00:00Z","tenant":"blue","flow":"a","metadata":` + fields + `}`)},
+		"protobuf": {Value: []byte{}, Headers: headers},
+	} {
+		s, err := decodeSample(format, msg)
+		if err != nil || s.Metadata != want {
+			t.Errorf("%s metadata = %s, %v", format, s.Metadata.Bytes(), err)
+		}
+	}
+	bad := append(slices.Clone(headers), headers[3])
+	if _, err := decodeSample("protobuf", kafka.Message{Value: []byte{}, Headers: bad}); err == nil {
+		t.Error("accepted duplicate metadata header")
+	}
+	for _, data := range []string{"", "null", "[]", "bad"} {
+		headers[3].Value = []byte(data)
+		if _, err := decodeSample("protobuf", kafka.Message{Value: []byte{}, Headers: headers}); err == nil {
+			t.Errorf("accepted invalid metadata header %q", data)
+		}
 	}
 }

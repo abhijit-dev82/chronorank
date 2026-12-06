@@ -127,7 +127,7 @@ func (r *ringBoards) WriteBatch(batch []chronorank.WindowEvent[int64]) (int, err
 		if err != nil {
 			return i, err
 		}
-		if err := g.engine.Write(chronorank.Event[int64]{At: at, Key: event.Key, Score: event.Score}); err != nil {
+		if err := g.engine.Write(chronorank.Event[int64]{At: at, Key: event.Key, Score: event.Score, Metadata: event.Metadata}); err != nil {
 			return i, err
 		}
 		if at.After(g.latest) {

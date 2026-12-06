@@ -47,7 +47,9 @@ func TestStalledReplicaLeavesTimeForIdenticalRetry(t *testing.T) {
 	})
 	second := makeReplica(t, "r1", func(_ context.Context, got *workerv1.TopKRequest) (*workerv1.TopKResponse, error) {
 		checkRequest(got)
-		return replicaBoard(got, "r1"), nil
+		b := replicaBoard(got, "r1")
+		b.Entries[0].MetadataJson = []byte(`{"class":"web"}`)
+		return b, nil
 	})
 	g := &Gateway{slots: make(chan struct{}, maxFanout)}
 	t.Cleanup(g.channels.close)
@@ -57,6 +59,9 @@ func TestStalledReplicaLeavesTimeForIdenticalRetry(t *testing.T) {
 	result, err := g.gather(ctx, []workerv1.RankingWorkerClient{call}, req)
 	if err != nil || len(result.Entries) != 1 || result.Entries[0].Score != 9 || call.accepted.ID != "r1" {
 		t.Fatalf("result=%v accepted=%+v error=%v", result, call.accepted, err)
+	}
+	if got := string(result.Entries[0].Metadata.Bytes()); got != `{"class":"web"}` {
+		t.Errorf("metadata after replica failover = %s", got)
 	}
 	select {
 	case <-canceled:

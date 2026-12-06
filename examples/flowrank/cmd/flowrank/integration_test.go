@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
 	"github.com/segmentio/kafka-go"
 	"google.golang.org/protobuf/encoding/protowire"
 )
@@ -67,9 +69,13 @@ func checkMetricHandoff(t *testing.T, ctx context.Context, db *sql.DB, broker, f
 			t.Fatal(err)
 		}
 	}
+	labels, err := chronorank.ParseMetadata([]byte(`{"protocol":"tcp","port":443}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	record := func(at time.Time, tenant string, byteCount, packets int64) kafka.Message {
 		if format == "json" {
-			return kafka.Message{Value: flowSample(t, at, tenant, "red", byteCount, packets).payload}
+			return kafka.Message{Value: flowSampleWithMetadata(t, at, tenant, "red", byteCount, packets, labels).payload}
 		}
 		// telemetry.Metric { counters: { bytes: byteCount, packets: packets } }
 		counters := protowire.AppendVarint(protowire.AppendTag(nil, 1, protowire.VarintType), uint64(byteCount))
@@ -77,6 +83,7 @@ func checkMetricHandoff(t *testing.T, ctx context.Context, db *sql.DB, broker, f
 		return kafka.Message{Value: protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), counters), Headers: []kafka.Header{
 			{Key: "at", Value: []byte(at.Format(time.RFC3339Nano))},
 			{Key: "tenant", Value: []byte(tenant)}, {Key: "flow", Value: []byte("red")},
+			{Key: "metadata", Value: labels.Bytes()},
 		}}
 	}
 	feed := kafkaFeed{broker, topic, format}
@@ -133,7 +140,7 @@ func checkMetricHandoff(t *testing.T, ctx context.Context, db *sql.DB, broker, f
 		}
 		for group, want := range map[string]int64{"alpha": tc.alpha, "bravo": tc.bravo, "": tc.alpha + tc.bravo} {
 			got, err := r.View().Top(group, 30*time.Minute)
-			if err != nil || got.Len() != 1 || got.At(0).Score != want {
+			if err != nil || got.Len() != 1 || got.At(0).Score != want || got.At(0).Metadata != labels {
 				t.Fatalf("group %q recovered %+v, err %v; want %d", group, got.Entries(), err, want)
 			}
 		}
@@ -168,6 +175,56 @@ func checkMetricHandoff(t *testing.T, ctx context.Context, db *sql.DB, broker, f
 		if !legacySeen || err != nil {
 			t.Fatalf("legacy restore: seen=%v error=%v", legacySeen, err)
 		}
+	}
+}
+
+// Exercise the durable side of the handoff even with no live Kafka broker.
+func TestPostgresMetadataReplay(t *testing.T) {
+	dsn := os.Getenv("FLOWRANK_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set FLOWRANK_TEST_DSN for PostgreSQL metadata replay")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, schema); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC()
+	for _, format := range []string{"json", "protobuf"} {
+		t.Run(format, func(t *testing.T) {
+			a := postgresArchive{db, fmt.Sprintf("meta-%s-%d", format, at.UnixNano())}
+			if _, err := a.initialize(ctx, bounds{0: {0, 1}}); err != nil {
+				t.Fatal(err)
+			}
+			fields := []byte(`{"port":123,"flags":["input","active"]}`)
+			v, err := chronorank.ParseMetadata(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := sample{At: at, Tenant: "blue", Flow: "key", format: format, Metadata: v, payload: []byte{8, 1}}
+			if format == "json" {
+				s.payload = []byte(`{"score":1,"metadata":` + string(fields) + `}`)
+			}
+			if err := a.append(ctx, message{0, 0, s}); err != nil {
+				t.Fatal(err)
+			}
+			n := 0
+			next, err := a.restore(ctx, at.Add(-time.Minute), func(restored sample) error {
+				n++
+				if restored.Metadata != v || !bytes.Equal(s.payload, restored.payload) {
+					t.Errorf("restored metadata %s, payload %q", restored.Metadata.Bytes(), restored.payload)
+				}
+				return nil
+			})
+			if err != nil || n != 1 || next[0] != 1 {
+				t.Fatalf("restore rows=%d, cursors=%v, error=%v", n, next, err)
+			}
+		})
 	}
 }
 

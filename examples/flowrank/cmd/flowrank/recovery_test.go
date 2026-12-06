@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
 )
 
 type snapshotFixture struct {
@@ -47,12 +49,19 @@ func (f feedFixture) stream(_ context.Context, _ cursors) <-chan delivery {
 
 func TestHandoffAndRestart(t *testing.T) {
 	end := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
-	a := flowSample(t, end.Add(-50*time.Minute), "tenant", "flow", 11, 1)
-	b := flowSample(t, end.Add(-3*time.Minute), "tenant", "flow", 7, 1)
-	c := flowSample(t, end.Add(-2*time.Hour), "tenant", "flow", 13, 1) // late after archive cut
-	open := flowSample(t, end.Add(10*time.Second), "tenant", "flow", 100, 1)
-	old := flowSample(t, end.Add(-5*time.Hour), "tenant", "flow", 1000, 1)
-	other := flowSample(t, end.Add(-time.Minute), "other", "flow", 20, 1)
+	labels, err := chronorank.ParseMetadata([]byte(`{"protocol":"UDP","port":53}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := func(offset time.Duration, tenant string, value int64) sample {
+		return flowSampleWithMetadata(t, end.Add(offset), tenant, "flow", value, 1, labels)
+	}
+	a := record(-50*time.Minute, "tenant", 11)
+	b := record(-3*time.Minute, "tenant", 7)
+	c := record(-2*time.Hour, "tenant", 13) // late after archive cut
+	open := record(10*time.Second, "tenant", 100)
+	old := record(-5*time.Hour, "tenant", 1000)
+	other := record(-time.Minute, "other", 20)
 	fences := bounds{0: {0, 4}, 1: {0, 2}}
 	// Restart after the archive has independently caught up. Both cuts must
 	// lead to the same four-hour board. Feed includes duplicate deliveries.
@@ -74,11 +83,11 @@ func TestHandoffAndRestart(t *testing.T) {
 				v := r.View()
 				for width, want := range map[time.Duration]int64{5 * time.Minute: 7, 15 * time.Minute: 7, time.Hour: 18, 4 * time.Hour: 31} {
 					got, err := v.Top("tenant", width)
-					if err != nil || got.Len() != 1 || got.At(0).Score != want {
+					if err != nil || got.Len() != 1 || got.At(0).Score != want || got.At(0).Metadata != labels {
 						t.Fatalf("width %s: got %+v, %v; want %d", width, got.Entries(), err, want)
 					}
 					all, err := v.Top("", width)
-					if err != nil || all.Len() != 1 || all.At(0).Key != "flow" || all.At(0).Score != want+20 {
+					if err != nil || all.Len() != 1 || all.At(0).Key != "flow" || all.At(0).Score != want+20 || all.At(0).Metadata != labels {
 						t.Fatalf("all-tenant width %s: got %+v, %v; want %d", width, all.Entries(), err, want+20)
 					}
 				}
@@ -204,11 +213,20 @@ func TestLiveLateSamplePublishedAtNextBoundary(t *testing.T) {
 
 func flowSample(t *testing.T, at time.Time, tenant, flow string, bytes, packets int64) sample {
 	t.Helper()
-	payload, err := json.Marshal(map[string]any{"tenant": tenant, "at": at, "flow": flow, "bytes": bytes, "counters": map[string]int64{"packets": packets}})
+	return flowSampleWithMetadata(t, at, tenant, flow, bytes, packets, chronorank.Metadata{})
+}
+
+func flowSampleWithMetadata(t *testing.T, at time.Time, tenant, flow string, bytes, packets int64, labels chronorank.Metadata) sample {
+	t.Helper()
+	fields := map[string]any{"tenant": tenant, "at": at, "flow": flow, "bytes": bytes, "counters": map[string]int64{"packets": packets}}
+	if labels != (chronorank.Metadata{}) {
+		fields["metadata"] = labels
+	}
+	payload, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return sample{At: at, Tenant: tenant, Flow: flow, format: "json", payload: payload}
+	return sample{At: at, Tenant: tenant, Flow: flow, Metadata: labels, format: "json", payload: payload}
 }
 
 func testRanker(t *testing.T, engine string, periods []time.Duration, now func() time.Time) workerRanker {

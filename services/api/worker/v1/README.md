@@ -2,6 +2,8 @@
 
 The gateway calls `chronorank.worker.v1.RankingWorker/TopK` on a ready replica of each logical shard in the requested scope. Requests carry the scope, common publication time, window, K, and optional tenant. If a replica is unavailable the HA gateway can retry a sibling with the same request. It accepts one sorted list per logical shard. Each HA reply identifies the score field and publication and returns the serving worker's configured scope, shard, replica and current process ID so the gateway can check the source. [Protocol definition](worker.proto)
 
+Each ranked entry can carry an immutable JSON object in the `metadata_json` bytes field. Empty bytes indicate absent metadata and are compatible with older workers. The gateway returns the winning entry's object under `metadata` in the HTTP response. Metadata contributes to the gateway's existing response-size limits.
+
 ## Worker registration
 
 When the gateway uses dynamic membership, workers call `chronorank.worker.v1.ShardRegistry/Heartbeat` for each scope they serve. A registration identifies a logical shard by `(scope, shard_id)`. Keep the shard ID stable across restarts and generate a fresh `instance_id` for each worker process. Advertise the `grpc://host:port` or `grpcs://host:port` address the gateway can dial.

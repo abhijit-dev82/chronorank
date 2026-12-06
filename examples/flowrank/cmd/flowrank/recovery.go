@@ -12,11 +12,12 @@ import (
 // One normalized observation occupies one Kafka offset. Event time, flow
 // identity, and sampling weight are fixed by the collector before archival.
 type sample struct {
-	At      time.Time `json:"at"`
-	Tenant  string    `json:"tenant"`
-	Flow    string    `json:"flow"`
-	format  string
-	payload []byte
+	At       time.Time           `json:"at"`
+	Tenant   string              `json:"tenant"`
+	Flow     string              `json:"flow"`
+	Metadata chronorank.Metadata `json:"metadata"`
+	format   string
+	payload  []byte
 }
 
 func (s sample) validate() error {
@@ -176,9 +177,11 @@ func recoverAndFollow(ctx context.Context, a archive, src source, rank workerRan
 		}
 		// Each topic belongs to one scope. The empty group is reserved for
 		// totals across its tenants, including flows shared by several tenants.
+		// Check this wider identity first so a conflicting sample is rejected
+		// before it can contribute to a tenant board.
 		_, err = rank.WriteBatch([]chronorank.WindowEvent[int64]{
-			{At: s.At, Group: s.Tenant, Key: s.Flow, Score: value},
-			{At: s.At, Group: "", Key: s.Flow, Score: value},
+			{At: s.At, Group: "", Key: s.Flow, Score: value, Metadata: s.Metadata},
+			{At: s.At, Group: s.Tenant, Key: s.Flow, Score: value, Metadata: s.Metadata},
 		})
 		return err
 	}

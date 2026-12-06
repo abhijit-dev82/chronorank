@@ -21,4 +21,7 @@ CREATE INDEX IF NOT EXISTS flow_samples_topic_time ON flow_samples (topic, at_ns
 -- them replayable while retaining the original payload for all new records.
 ALTER TABLE flow_samples ADD COLUMN IF NOT EXISTS payload bytea;
 ALTER TABLE flow_samples ADD COLUMN IF NOT EXISTS payload_format text;
+-- Binary metadata arrives in a Kafka header. JSON records already carry it
+-- inside the archived payload. NULL also covers older binary records.
+ALTER TABLE flow_samples ADD COLUMN IF NOT EXISTS metadata_json bytea;
 ALTER TABLE flow_samples ALTER COLUMN estimated_bytes DROP NOT NULL;

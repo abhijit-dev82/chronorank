@@ -201,6 +201,35 @@ func TestScopeAndLegacyRegionResponse(t *testing.T) {
 	}
 }
 
+func TestMergedHTTPEntriesCarryWinningMetadata(t *testing.T) {
+	shard := func(key string, score int64, metadata string) string {
+		return worker(t, func(context.Context, *workerv1.TopKRequest) (*workerv1.TopKResponse, error) {
+			b := board(row{Key: key, Score: score})
+			b.Entries[0].MetadataJson = []byte(metadata)
+			return b, nil
+		})
+	}
+	gateway := serveGateway(t, map[string][]string{"scope-a": {
+		shard("blue", 5, `{"site":"west"}`),
+		shard("green", 9, `{"device":{"id":9007199254740993}}`),
+		shard("red", 2, `{"site":"east"}`),
+	}}, 3*time.Second)
+	body := checkHTTP(t, gateway, http.MethodGet, "/v1/top?scope=scope-a&window=5m&k=2", http.StatusOK)
+	var got struct {
+		Entries []struct {
+			Key      string
+			Metadata json.RawMessage
+		}
+	}
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Entries) != 2 || got.Entries[0].Key != "green" || string(got.Entries[0].Metadata) != `{"device":{"id":9007199254740993}}` ||
+		got.Entries[1].Key != "blue" || string(got.Entries[1].Metadata) != `{"site":"west"}` {
+		t.Fatalf("unexpected merged response %s", body)
+	}
+}
+
 func TestWorkerMetricAgreement(t *testing.T) {
 	metricWorker := func(t *testing.T, id string) string {
 		return worker(t, func(context.Context, *workerv1.TopKRequest) (*workerv1.TopKResponse, error) {
@@ -244,6 +273,7 @@ func TestIncompleteOrInvalidFanoutFails(t *testing.T) {
 		{"downstream failure", nil, status.Error(codes.Internal, "unexpected failure"), 502},
 		{"worker timeout", nil, status.Error(codes.DeadlineExceeded, "worker deadline"), 504},
 		{"missing score", &workerv1.TopKResponse{AsOf: timestamppb.New(pinnedEnd), MetricId: "json:bytes", Entries: []*workerv1.RankEntry{{Key: proto.String("b")}}}, nil, 502},
+		{"non-object metadata", &workerv1.TopKResponse{AsOf: timestamppb.New(pinnedEnd), MetricId: "json:bytes", Entries: []*workerv1.RankEntry{{Key: proto.String("b"), Score: proto.Int64(8), MetadataJson: []byte(`["tag"]`)}}}, nil, 502},
 		{"duplicate flow across workers", board(row{Key: "a", Score: 5}), nil, 502},
 		{"unsorted worker", board(row{Key: "x", Score: 2}, row{Key: "y", Score: 3}), nil, 502},
 		{"too many entries", board(row{Key: "x", Score: 2}, row{Key: "y", Score: 1}, row{Key: "z", Score: 0}), nil, 502},

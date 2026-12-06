@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added optional immutable JSON metadata on observations and ranked entries, including PostgreSQL replay and gRPC and HTTP queries. Go callers using positional literals for `Event`, `WindowEvent`, or `RankEntry` should switch to named fields.
+
 - Added a shared PostgreSQL shard registry for multiple query gateways, warm worker replicas with stable identities, and bounded gRPC failover that merges one board per logical shard. [Kubernetes example and failure test](examples/ha/README.md)
 
 - Added gRPC worker self-registration and retirement. The query gateway persists expected shard IDs and returns HTTP 503 for a scope while any member is rebuilding or missing.

@@ -23,8 +23,12 @@ import (
 func TestWorkerTopKOverGRPC(t *testing.T) {
 	end := time.Date(2026, 6, 9, 11, 0, 0, 0, time.UTC)
 	rank := testRanker(t, "minute", nil, func() time.Time { return end })
+	metadata, err := chronorank.ParseMetadata([]byte(`{"cluster":"east","interface":9007199254740993}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	events := []chronorank.WindowEvent[int64]{
-		{At: end.Add(-time.Minute), Group: "", Key: "a", Score: math.MaxInt64},
+		{At: end.Add(-time.Minute), Group: "", Key: "a", Score: math.MaxInt64, Metadata: metadata},
 		{At: end.Add(-time.Minute), Group: "", Key: "b", Score: 0},
 		{At: end.Add(-time.Minute), Group: "blue", Key: "b", Score: 0},
 	}
@@ -70,11 +74,17 @@ func TestWorkerTopKOverGRPC(t *testing.T) {
 	if rows.Scope != reg.scope || rows.ShardId != reg.shardID || rows.ReplicaId != reg.replicaID || rows.InstanceId != reg.instanceID {
 		t.Fatalf("reply to unscoped request did not identify the serving replica: %v", rows)
 	}
+	if got := string(rows.Entries[0].MetadataJson); got != string(metadata.Bytes()) {
+		t.Errorf("wire metadata for winning entry = %q, want %q", got, metadata.Bytes())
+	}
 	q.Tenant = proto.String("blue")
 	q.Scope = "fabric-a"
 	rows, err = client.TopK(ctx, q)
 	if err != nil || len(rows.GetEntries()) != 1 || rows.Entries[0].GetKey() != "b" || rows.Entries[0].Score == nil || rows.Entries[0].GetScore() != 0 {
 		t.Fatalf("tenant board: %v, %v", rows, err)
+	}
+	if len(rows.Entries[0].MetadataJson) != 0 {
+		t.Errorf("entry without metadata carried %q", rows.Entries[0].MetadataJson)
 	}
 	q.Tenant = proto.String("missing")
 	rows, err = client.TopK(ctx, q)

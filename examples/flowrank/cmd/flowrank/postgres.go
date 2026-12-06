@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
 )
 
 type postgresArchive struct {
@@ -41,7 +43,7 @@ func (a postgresArchive) restore(ctx context.Context, cutoff time.Time, apply fu
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT s.partition_id,s.source_offset,s.at_ns,s.tenant,s.flow_key,s.estimated_bytes,s.payload_format,s.payload
+	rows, err := tx.QueryContext(ctx, `SELECT s.partition_id,s.source_offset,s.at_ns,s.tenant,s.flow_key,s.estimated_bytes,s.payload_format,s.payload,s.metadata_json
 		FROM flow_samples s JOIN flow_archive_cursors c USING(topic,partition_id)
 		WHERE s.topic=$1 AND s.at_ns >= $2 AND s.source_offset < c.next_offset`, a.topic, cutoff.UnixNano())
 	if err != nil {
@@ -54,12 +56,27 @@ func (a postgresArchive) restore(ctx context.Context, cutoff time.Time, apply fu
 		var s sample
 		var legacy sql.NullInt64
 		var format sql.NullString
-		if err := rows.Scan(&partition, &offset, &ns, &s.Tenant, &s.Flow, &legacy, &format, &s.payload); err != nil {
+		var header []byte
+		if err := rows.Scan(&partition, &offset, &ns, &s.Tenant, &s.Flow, &legacy, &format, &s.payload, &header); err != nil {
 			return nil, err
 		}
 		s.At = time.Unix(0, ns).UTC()
 		if format.Valid {
 			s.format = format.String
+			if s.format == "json" {
+				// Apply today's metadata mapping to archived JSON as well.
+				// The archive columns remain authoritative for time and identity.
+				var attrs struct {
+					Metadata chronorank.Metadata `json:"metadata"`
+				}
+				err = json.Unmarshal(s.payload, &attrs)
+				s.Metadata = attrs.Metadata
+			} else {
+				s.Metadata, err = chronorank.ParseMetadata(header)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("archive partition %d offset %d: %w", partition, offset, err)
+			}
 		} else {
 			if !legacy.Valid {
 				return nil, fmt.Errorf("archive row has neither a metric format nor a legacy byte score")
@@ -124,7 +141,11 @@ func (a postgresArchive) append(ctx context.Context, m message) error {
 	if err := s.validate(); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO flow_samples(topic,partition_id,source_offset,at_ns,tenant,flow_key,payload_format,payload) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, a.topic, m.partition, m.offset, s.At.UnixNano(), s.Tenant, s.Flow, s.format, s.payload); err != nil {
+	var header []byte
+	if s.format == "protobuf" {
+		header = s.Metadata.Bytes()
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO flow_samples(topic,partition_id,source_offset,at_ns,tenant,flow_key,payload_format,payload,metadata_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, a.topic, m.partition, m.offset, s.At.UnixNano(), s.Tenant, s.Flow, s.format, s.payload, header); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE flow_archive_cursors SET next_offset=$3 WHERE topic=$1 AND partition_id=$2`, a.topic, m.partition, next+1); err != nil {
