@@ -32,6 +32,7 @@ func run(ctx context.Context) error {
 	grpcCert := flag.String("grpc-cert", "", "PEM certificate chain for gRPC TLS")
 	grpcKey := flag.String("grpc-key", "", "PEM private key for gRPC TLS")
 	registry := flag.String("registry", "", "gRPC registry endpoint for worker self-registration")
+	epoch := flag.Int64("ownership-epoch", 0, "staged single-owner epoch (zero selects legacy routing)")
 	scope := flag.String("scope", "", "ranking scope served by this worker")
 	shardID := flag.String("shard-id", "", "stable logical shard ID within the scope")
 	replicaID := flag.String("replica-id", "", "stable replica ID within the shard for shared registry mode")
@@ -50,8 +51,14 @@ func run(ctx context.Context) error {
 	messageName := flag.String("proto-message", "", "fully qualified protobuf message name (protobuf serving)")
 	flag.Parse()
 	identity := workerIdentity{scope: *scope, shardID: *shardID, replicaID: *replicaID}
-	if *mode != "serve" && (*registry != "" || identity != (workerIdentity{}) || *advertise != "") {
+	if *epoch < 0 || (*epoch > 0 && *mode != "serve" && *mode != "archive") {
+		return errors.New("-ownership-epoch requires a positive epoch in serve or archive mode")
+	}
+	if *mode != "serve" && (*registry != "" || *shardID != "" || *replicaID != "" || *advertise != "") {
 		return fmt.Errorf("worker registration flags require -mode serve")
+	}
+	if *mode != "serve" && *scope != "" && *epoch == 0 {
+		return errors.New("-scope requires registration or a managed archive epoch")
 	}
 	if *format != "json" && *format != "protobuf" {
 		return fmt.Errorf("unknown metric format %q", *format)
@@ -68,15 +75,14 @@ func run(ctx context.Context) error {
 		_, err := db.ExecContext(ctx, schema)
 		return err
 	case "archive":
-		b, err := f.bounds(ctx)
+		binding, err := bindOwnership(ctx, os.Getenv("CHRONORANK_REGISTRY_DSN"), identity, *topic, *epoch, false)
 		if err != nil {
 			return err
 		}
-		next, err := a.initialize(ctx, b)
-		if err != nil {
-			return err
+		if binding != nil {
+			defer binding.db.Close()
 		}
-		return follow(ctx, f, next, func(m message) error { return a.append(ctx, m) }, nil, nil, nil)
+		return a.follow(ctx, f, binding, nil)
 	case "serve":
 		reg, err := newWorkerRegistration(*registry, identity, *advertise, os.Getenv(registryclient.TokenEnv))
 		if err != nil {
@@ -85,6 +91,13 @@ func run(ctx context.Context) error {
 		if reg != nil {
 			defer reg.conn.Close()
 			identity = reg.workerIdentity
+		}
+		binding, err := bindOwnership(ctx, os.Getenv("CHRONORANK_REGISTRY_DSN"), identity, *topic, *epoch, true)
+		if err != nil {
+			return err
+		}
+		if binding != nil {
+			defer binding.db.Close()
 		}
 		p, err := newProjection(*format, *field, *descriptor, *messageName)
 		if err != nil {
@@ -96,11 +109,12 @@ func run(ctx context.Context) error {
 		}
 		defer closeRanker()
 		var ready atomic.Bool
-		rpcServer, err := newRPCServer(r, &ready, p.id, identity, *grpcCert, *grpcKey)
+		archiveReads := newStrictArchive(binding, a, *retention, p, periods...)
+		rpcServer, err := newWorkerServer(r, &ready, p.id, identity, *grpcCert, *grpcKey, archiveReads)
 		if err != nil {
 			return err
 		}
-		server := &http.Server{Addr: *listen, Handler: workerHandler(r, &ready, p.id, reg), ReadHeaderTimeout: 5 * time.Second}
+		server := &http.Server{Addr: *listen, Handler: workerHTTP(r, &ready, p.id, reg, binding != nil), ReadHeaderTimeout: 5 * time.Second}
 		return serveWorker(ctx, server, rpcServer, *grpcListen, func(ctx context.Context) error {
 			caughtUp := make(chan struct{})
 			if reg != nil {
@@ -108,10 +122,10 @@ func run(ctx context.Context) error {
 				defer stop()
 			}
 			defer ready.Store(false)
-			return recoverAndFollow(ctx, a, f, r, *retention, p, time.Now, nil, func() {
+			return recoverAndFollowOwned(ctx, a, f, r, *retention, p, time.Now, nil, func() {
 				ready.Store(true)
 				close(caughtUp)
-			})
+			}, binding)
 		})
 	default:
 		return fmt.Errorf("unknown mode %q", *mode)

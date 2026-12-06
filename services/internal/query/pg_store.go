@@ -10,6 +10,8 @@ import (
 
 	workerv1 "github.com/abhijit-dev82/chronorank/services/api/worker/v1"
 	"github.com/abhijit-dev82/chronorank/services/internal/rpcaddr"
+	"github.com/abhijit-dev82/chronorank/services/ownership"
+	"github.com/abhijit-dev82/chronorank/services/readcut"
 	"github.com/lib/pq"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -49,6 +51,10 @@ func openPGStore(ctx context.Context, dsn string, ttl time.Duration) (*pgStore, 
 	db.SetMaxOpenConns(32)
 	db.SetMaxIdleConns(8)
 	s := &pgStore{db: db, ttl: ttl}
+	if err := ownership.Init(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := s.initialize(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -65,7 +71,7 @@ func (s *pgStore) initialize(ctx context.Context) error {
 		_, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(617491880016::bigint)")
 	}
 	if err == nil {
-		_, err = tx.ExecContext(ctx, pgSchema)
+		_, err = tx.ExecContext(ctx, pgSchema+";"+readcut.Schema)
 	}
 	if err == nil {
 		err = tx.Commit()
@@ -224,29 +230,47 @@ func (s *pgStore) retire(ctx context.Context, q *workerv1.RetireRequest) (*empty
 // from the same MVCC snapshot and the same lease clock. Empty replica lists
 // represent a required unavailable shard, including after every lease expires.
 func (s *pgStore) snapshot(ctx context.Context, scope string) (int64, []pgShard, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+writablePrimary+`, COALESCE(route.revision,0),
+	_, revision, shards, err := s.route(ctx, scope, time.Time{})
+	return revision, shards, err
+}
+
+// route samples the active ownership epoch and all replica leases under one
+// PostgreSQL statement snapshot. An unassigned scope has epoch zero.
+func (s *pgStore) route(ctx context.Context, scope string, expires time.Time) (int64, int64, []pgShard, error) {
+	var deadline *time.Time
+	if !expires.IsZero() {
+		deadline = &expires
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+writablePrimary+`, COALESCE($2::timestamptz > statement_timestamp(), true), COALESCE(own.active_epoch,0), COALESCE(route.revision,0),
 		route.shard_id,route.replica_id,route.instance_id,route.address,route.use_tls
-		FROM (VALUES (1)) AS probe(val) LEFT JOIN (
+		FROM (VALUES (1)) AS probe(val) LEFT JOIN chronorank_ownership.scopes own ON own.scope=$1 LEFT JOIN LATERAL (
 			SELECT s.revision,h.shard_id,r.replica_id,r.instance_id,r.address,r.use_tls
 			FROM chronorank_registry.scopes s JOIN chronorank_registry.shards h USING(scope)
 			LEFT JOIN chronorank_registry.replicas r ON (r.scope,r.shard_id)=(h.scope,h.shard_id)
-			AND r.ready AND r.expires_at > statement_timestamp() WHERE s.scope=$1
-		) AS route ON true ORDER BY route.shard_id,route.replica_id`, scope)
+			AND r.ready AND r.expires_at > statement_timestamp()
+            AND (COALESCE(own.active_epoch,0)=0
+                 OR EXISTS (SELECT 1 FROM chronorank_ownership.progress p
+                            WHERE p.epoch=own.active_epoch AND (p.scope,p.shard_id,p.replica_id,p.instance_id)=(r.scope,r.shard_id,r.replica_id,r.instance_id)))
+            WHERE s.scope=$1
+		) AS route ON true ORDER BY route.shard_id,route.replica_id`, scope, deadline)
 	if err != nil {
-		return 0, nil, err
+		return 0, 0, nil, err
 	}
 	defer rows.Close()
-	var revision int64
+	var epoch, revision int64
 	var shards []pgShard
 	for rows.Next() {
-		var writable bool
+		var writable, fresh bool
 		var shard, replica, instance, address sql.NullString
 		var tls sql.NullBool
-		if err := rows.Scan(&writable, &revision, &shard, &replica, &instance, &address, &tls); err != nil {
-			return 0, nil, err
+		if err := rows.Scan(&writable, &fresh, &epoch, &revision, &shard, &replica, &instance, &address, &tls); err != nil {
+			return 0, 0, nil, err
 		}
 		if !writable {
-			return 0, nil, status.Error(codes.Unavailable, "writable registry unavailable")
+			return 0, 0, nil, status.Error(codes.Unavailable, "writable registry unavailable")
+		}
+		if !fresh {
+			return 0, 0, nil, readcut.ErrExpired
 		}
 		if !shard.Valid {
 			continue
@@ -260,7 +284,7 @@ func (s *pgStore) snapshot(ctx context.Context, scope string) (int64, []pgShard,
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return 0, nil, err
+		return 0, 0, nil, err
 	}
-	return revision, shards, nil
+	return epoch, revision, shards, nil
 }

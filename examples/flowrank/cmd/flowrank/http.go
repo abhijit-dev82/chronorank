@@ -13,12 +13,20 @@ import (
 )
 
 func workerHandler(rank workerRanker, ready *atomic.Bool, metricID string, reg *workerRegistration) http.Handler {
+	return workerHTTP(rank, ready, metricID, reg, false)
+}
+
+func workerHTTP(rank workerRanker, ready *atomic.Bool, metricID string, reg *workerRegistration, managed bool) http.Handler {
 	mux := http.NewServeMux()
 	// Readiness and ranking requests share the DB restore and Kafka catch-up gate.
 	handle := func(pattern string, serve http.HandlerFunc) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			if !ready.Load() {
 				http.Error(w, "rebuilding", http.StatusServiceUnavailable)
+				return
+			}
+			if managed && r.URL.Path != "/readyz" {
+				http.Error(w, "use the certified query gateway", http.StatusConflict)
 				return
 			}
 			serve(w, r)

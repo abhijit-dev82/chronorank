@@ -9,6 +9,7 @@ import (
 
 	"github.com/abhijit-dev82/chronorank/internal/rankapi"
 	workerv1 "github.com/abhijit-dev82/chronorank/services/api/worker/v1"
+	"github.com/abhijit-dev82/chronorank/services/ownership"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -25,7 +26,7 @@ func NewShared(ctx context.Context, dsn string, ttl, timeout time.Duration) (*Ga
 	if err != nil {
 		return nil, err
 	}
-	return &Gateway{shared: store, now: time.Now, timeout: timeout, slots: make(chan struct{}, maxFanout)}, nil
+	return &Gateway{strict: newStrictGateway(store), shared: store, now: time.Now, timeout: timeout, slots: make(chan struct{}, maxFanout)}, nil
 }
 
 // Ready reports whether this gateway can reach its routing authority. A single
@@ -38,6 +39,14 @@ func (g *Gateway) Ready(ctx context.Context) error {
 }
 
 func (g *Gateway) sharedTop(ctx context.Context, request *workerv1.TopKRequest) (*rankapi.Board, error) {
+	if s := g.strict; s != nil {
+		select {
+		case s.admission <- struct{}{}:
+			defer func() { <-s.admission }()
+		default:
+			return nil, &workerError{http.StatusTooManyRequests, "query queue full"}
+		}
+	}
 	revision, shards, err := g.snapshot(ctx, request.Scope)
 	if err != nil {
 		return nil, err
@@ -73,7 +82,13 @@ func (g *Gateway) sharedTop(ctx context.Context, request *workerv1.TopKRequest) 
 }
 
 func (g *Gateway) snapshot(ctx context.Context, scope string) (int64, []pgShard, error) {
-	revision, shards, err := g.shared.snapshot(ctx, scope)
+	if g.strict != nil {
+		g.strict.registryReads.Add(1)
+	}
+	epoch, revision, shards, err := g.shared.route(ctx, scope, time.Time{})
+	if err == nil && epoch > 0 {
+		return 0, nil, &workerError{http.StatusConflict, "managed scope requires a certified /v2 query"}
+	}
 	if err == nil {
 		return revision, shards, nil
 	}
@@ -99,14 +114,20 @@ func sameContributors(calls []shardCall, current []pgShard) bool {
 // shardCall belongs to a single query. gather invokes TopK once for this
 // logical shard, and the handler reads accepted only after gather has joined.
 type shardCall struct {
+	manifest *ownership.Manifest
 	shard    pgShard
 	channels *replicaChannels
 	accepted pgReplica
+	attempts int
 }
 
 func (s *shardCall) TopK(ctx context.Context, req *workerv1.TopKRequest, opts ...grpc.CallOption) (*workerv1.TopKResponse, error) {
 	var lastErr error
-	for i, replica := range s.shard.Replicas {
+	replicas := s.shard.Replicas
+	if req.Revision != "" {
+		replicas = replicas[:min(2, len(replicas))]
+	}
+	for i, replica := range replicas {
 		if err := ctx.Err(); err != nil {
 			return nil, status.FromContextError(err).Err()
 		}
@@ -114,16 +135,23 @@ func (s *shardCall) TopK(ctx context.Context, req *workerv1.TopKRequest, opts ..
 		// RPC cannot use the caller's entire deadline. Fast failures retry now.
 		attempt := ctx
 		var cancel context.CancelFunc
-		left := len(s.shard.Replicas) - i
+		left := len(replicas) - i
 		if deadline, ok := ctx.Deadline(); ok && left > 1 {
 			attempt, cancel = context.WithTimeout(ctx, time.Until(deadline)/time.Duration(left))
 		}
+		s.attempts++
 		board, err := s.channels.call(attempt, replica.Endpoint, req, opts...)
 		if cancel != nil {
 			cancel()
 		}
 		if err != nil {
 			switch status.Code(err) {
+			case codes.FailedPrecondition:
+				if req.Revision == "" {
+					return nil, err
+				}
+				lastErr = err
+				continue
 			case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled:
 				lastErr = err
 				continue
@@ -140,6 +168,17 @@ func (s *shardCall) TopK(ctx context.Context, req *workerv1.TopKRequest, opts ..
 			// address while the registry still has the old instance's lease.
 			lastErr = status.Error(codes.Unavailable, "replica instance changed")
 			continue
+		}
+		if req.Revision != "" && (!board.GetComplete() || board.GetRevision() != req.Revision || board.GetOwnershipEpoch() != req.OwnershipEpoch) {
+			lastErr = status.Error(codes.FailedPrecondition, "replica cannot serve the pinned revision")
+			continue
+		}
+		if s.manifest != nil {
+			for _, entry := range board.Entries {
+				if entry.GetKey() == "" || s.manifest.Owner(req.GetTenant(), entry.GetKey()) != s.shard.ID {
+					return nil, status.Error(codes.DataLoss, "worker returned a key owned by another shard")
+				}
+			}
 		}
 		s.accepted = replica
 		return board, nil

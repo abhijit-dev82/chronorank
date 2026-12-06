@@ -40,6 +40,8 @@ var (
 // Config configures one engine. Its zero value selects Sum, K=100, a
 // 100-millisecond flush interval, unlimited events per bucket and time.Now.
 type Config struct {
+	// CollectStats records aggregate state and ingestion counters at each publication.
+	CollectStats bool
 	// Retention selects the raw-event horizon, in whole minutes up to Horizon.
 	// Zero uses Horizon. The default ring layout requires a multiple of 15m.
 	Retention time.Duration

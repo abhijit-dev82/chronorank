@@ -4,10 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
+	"github.com/abhijit-dev82/chronorank/services/ownership"
+	"github.com/lib/pq"
 )
 
 type postgresArchive struct {
@@ -43,14 +47,74 @@ func (a postgresArchive) restore(ctx context.Context, cutoff time.Time, apply fu
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT s.partition_id,s.source_offset,s.at_ns,s.tenant,s.flow_key,s.estimated_bytes,s.payload_format,s.payload,s.metadata_json
+	rows, err := tx.QueryContext(ctx, sampleColumns+`
 		FROM flow_samples s JOIN flow_archive_cursors c USING(topic,partition_id)
 		WHERE s.topic=$1 AND s.at_ns >= $2 AND s.source_offset < c.next_offset`, a.topic, cutoff.UnixNano())
 	if err != nil {
 		return nil, err
 	}
+	if err = scanArchived(rows, apply); err != nil {
+		return nil, err
+	}
+	return next, tx.Commit()
+}
+
+const sampleColumns = "SELECT s.partition_id,s.source_offset,s.at_ns,s.tenant,s.flow_key,s.estimated_bytes,s.payload_format,s.payload,s.metadata_json "
+
+// restoreCut replays only observations below each requested exclusive offset.
+// The cursor and rows share one MVCC snapshot; a lagging archive fails closed.
+func (a postgresArchive) restoreCut(ctx context.Context, m ownership.Manifest, shard string, cut ownership.Cut, start, end time.Time, apply func(sample) error) error {
+	if err := m.Validate(); err != nil {
+		return err
+	}
+	if m.Topic != a.topic || !slices.Contains(m.Owners, shard) || !end.After(start) {
+		return errors.New("invalid strict replay topic, owner or interval")
+	}
+	if err := cut.Validate(m); err != nil {
+		return err
+	}
+	tx, err := a.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	next, err := a.cursors(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err = ownership.Cut(next).Validate(m); err != nil {
+		return err
+	}
+	if !ownership.Cut(next).Covers(cut) {
+		return errors.New("archive has not reached the requested source cut")
+	}
+	limits := make([]int64, len(m.Owners))
+	for p, n := range cut {
+		limits[p] = n
+	}
+	rows, err := tx.QueryContext(ctx, sampleColumns+`FROM flow_samples s
+	WHERE s.topic=$1 AND s.at_ns >= $2 AND s.at_ns < $3 AND s.source_offset < ($4::bigint[])[s.partition_id+1]`,
+		a.topic, start.UnixNano(), end.UnixNano(), pq.Array(limits))
+	if err != nil {
+		return err
+	}
+	err = scanArchived(rows, func(s sample) error {
+		take, err := m.Admit(a.topic, shard, s.Tenant, s.Flow, s.partition)
+		if err != nil || !take {
+			return err
+		}
+		return apply(s)
+	})
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func scanArchived(rows *sql.Rows, apply func(sample) error) error {
 	defer rows.Close()
 	for rows.Next() {
+		var err error
 		var partition int
 		var offset, ns int64
 		var s sample
@@ -58,8 +122,9 @@ func (a postgresArchive) restore(ctx context.Context, cutoff time.Time, apply fu
 		var format sql.NullString
 		var header []byte
 		if err := rows.Scan(&partition, &offset, &ns, &s.Tenant, &s.Flow, &legacy, &format, &s.payload, &header); err != nil {
-			return nil, err
+			return err
 		}
+		s.partition = partition
 		s.At = time.Unix(0, ns).UTC()
 		if format.Valid {
 			s.format = format.String
@@ -75,11 +140,11 @@ func (a postgresArchive) restore(ctx context.Context, cutoff time.Time, apply fu
 				s.Metadata, err = chronorank.ParseMetadata(header)
 			}
 			if err != nil {
-				return nil, fmt.Errorf("archive partition %d offset %d: %w", partition, offset, err)
+				return fmt.Errorf("archive partition %d offset %d: %w", partition, offset, err)
 			}
 		} else {
 			if !legacy.Valid {
-				return nil, fmt.Errorf("archive row has neither a metric format nor a legacy byte score")
+				return fmt.Errorf("archive row has neither a metric format nor a legacy byte score")
 			}
 			s.format = "json"
 			s.payload, err = json.Marshal(struct {
@@ -87,17 +152,38 @@ func (a postgresArchive) restore(ctx context.Context, cutoff time.Time, apply fu
 				Bytes int64 `json:"bytes"`
 			}{s, legacy.Int64})
 			if err != nil {
-				return nil, err
+				return err
 			}
 		}
 		if err := apply(s); err != nil {
-			return nil, fmt.Errorf("archive partition %d offset %d: %w", partition, offset, err)
+			return fmt.Errorf("archive partition %d offset %d: %w", partition, offset, err)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return err
 	}
-	return next, tx.Commit()
+	return nil
+}
+
+// follow archives one validated record per physical Kafka offset. onReady runs
+// after the archive reaches the broker fence captured when streaming starts.
+func (a postgresArchive) follow(ctx context.Context, src source, binding *workerOwnership, onReady func() error) error {
+	src = binding.source(src)
+	b, err := src.bounds(ctx)
+	if err != nil {
+		return err
+	}
+	next, err := a.initialize(ctx, b)
+	if err != nil {
+		return err
+	}
+	return follow(ctx, src, next, func(m message) error {
+		m.sample.partition = m.partition
+		if _, err := binding.admit(m.sample); err != nil {
+			return err
+		}
+		return a.append(ctx, m)
+	}, onReady, nil, nil)
 }
 
 func (a postgresArchive) initialize(ctx context.Context, b bounds) (cursors, error) {

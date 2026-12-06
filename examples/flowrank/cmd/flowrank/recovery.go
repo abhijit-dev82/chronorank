@@ -12,12 +12,13 @@ import (
 // One normalized observation occupies one Kafka offset. Event time, flow
 // identity, and sampling weight are fixed by the collector before archival.
 type sample struct {
-	At       time.Time           `json:"at"`
-	Tenant   string              `json:"tenant"`
-	Flow     string              `json:"flow"`
-	Metadata chronorank.Metadata `json:"metadata"`
-	format   string
-	payload  []byte
+	At        time.Time           `json:"at"`
+	Tenant    string              `json:"tenant"`
+	Flow      string              `json:"flow"`
+	Metadata  chronorank.Metadata `json:"metadata"`
+	partition int                 // source partition from Kafka or the SQL archive
+	format    string
+	payload   []byte
 }
 
 func (s sample) validate() error {
@@ -156,12 +157,20 @@ func follow(ctx context.Context, src source, next cursors, apply func(message) e
 // recoverAndFollow keeps the reader offscreen during both the SQL scan and
 // catch-up to the broker's exclusive end offsets captured after that scan.
 func recoverAndFollow(ctx context.Context, a archive, src source, rank workerRanker, retention time.Duration, projection scoreProjection, now func() time.Time, tick <-chan time.Time, ready func()) error {
+	return recoverAndFollowOwned(ctx, a, src, rank, retention, projection, now, tick, ready, nil)
+}
+
+func recoverAndFollowOwned(ctx context.Context, a archive, src source, rank workerRanker, retention time.Duration, projection scoreProjection, now func() time.Time, tick <-chan time.Time, ready func(), binding *workerOwnership) error {
 	end := now().UTC().Truncate(time.Minute)
 	if err := rank.Publish(end); err != nil {
 		return err
 	}
 	apply := func(s sample) error {
 		if err := s.validate(); err != nil {
+			return err
+		}
+		take, err := binding.admit(s)
+		if err != nil || !take {
 			return err
 		}
 		clock := now().UTC()
@@ -190,8 +199,13 @@ func recoverAndFollow(ctx context.Context, a archive, src source, rank workerRan
 	if err != nil {
 		return err
 	}
-	publish := func() error { return rank.Publish(now().UTC().Truncate(time.Minute)) }
-	return follow(ctx, src, next, func(m message) error { return apply(m.sample) }, func() error {
+	publish := func() error {
+		if err := rank.Publish(now().UTC().Truncate(time.Minute)); err != nil {
+			return err
+		}
+		return binding.progress(ctx, next)
+	}
+	return follow(ctx, binding.source(src), next, func(m message) error { m.sample.partition = m.partition; return apply(m.sample) }, func() error {
 		if err := publish(); err != nil {
 			return err
 		}

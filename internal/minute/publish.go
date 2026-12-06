@@ -4,32 +4,36 @@ import (
 	"slices"
 	"time"
 
+	"github.com/abhijit-dev82/chronorank/internal/instrument"
+	"github.com/abhijit-dev82/chronorank/internal/metadata"
 	"github.com/abhijit-dev82/chronorank/internal/score"
 )
 
-type generation[S any] struct {
-	end    time.Time
-	boards map[time.Duration]map[string]S
+type generation[T score.Score, S any] struct {
+	end       time.Time
+	watermark time.Time
+	revision  uint64
+	boards    map[time.Duration]map[string]S
+	buckets   map[int64]*bucketData[T] // closed minutes only
+	minutes   []int64                  // occupied minutes in ascending order
+	mode      score.Mode
+	maxK      int
+	retention int64
+	rank      func(map[string]T, int, func(string) metadata.Object) S
 }
 
-// View pins an immutable generation of completed-window rankings.
-type View[S any] struct {
-	g *generation[S]
+type View[T score.Score, S any] struct {
+	g *generation[T, S]
 }
 
-// AsOf is the exclusive end of all boards in this view, or zero before the
-// first publication.
-func (v View[S]) AsOf() time.Time {
+func (v View[T, S]) AsOf() time.Time {
 	if v.g == nil {
 		return time.Time{}
 	}
 	return v.g.end
 }
 
-// Top returns the published ranking for [AsOf()-width, AsOf()). An unknown
-// group has an empty ranking. An unconfigured width returns ErrPeriod.
-// Lookup and indexing the result require no locks, retries, or allocations.
-func (v View[S]) Top(group string, width time.Duration) (S, error) {
+func (v View[T, S]) Top(group string, width time.Duration) (S, error) {
 	if v.g != nil {
 		if groups, ok := v.g.boards[width]; ok {
 			return groups[group], nil
@@ -39,87 +43,176 @@ func (v View[S]) Top(group string, width time.Duration) (S, error) {
 	return zero, score.ErrPeriod
 }
 
-// View returns the newest complete publication. A held view remains valid
-// across writes and subsequent publication and eviction.
-func (r *Store[T, S]) View() View[S] { return View[S]{r.current.Load()} }
+func (r *Store[T, S]) View() View[T, S] { return View[T, S]{r.current.Load()} }
 
-// Publish atomically replaces all boards with [end-width,end) rankings. The
-// exclusive end must be a UTC minute boundary at or beyond the head. Passing
-// the same end again publishes late arrivals. ErrExpired indicates that end
-// precedes the head. A rejected publication leaves all state unchanged.
+type change[T score.Score] struct {
+	writer *writerBucket[T]
+	base   *bucketData[T]
+	patch  *bucketData[T]
+}
+
+// Publish detaches the writer's accumulated changes in one critical section.
+// While ranking, the writer can consult the frozen patch for prior values, but
+// puts subsequent changes into a new map. Only publishers serialize on
+// publishMu; previous views stay readable through the entire operation.
 func (r *Store[T, S]) Publish(end time.Time) error {
+	return r.publish(end, nil)
+}
+
+func (r *Store[T, S]) PublishWithWatermark(end, watermark time.Time) error {
+	watermark = watermark.UTC()
+	return r.publish(end, &watermark)
+}
+
+func (r *Store[T, S]) publish(end time.Time, claim *time.Time) error {
 	end = end.UTC()
 	if end.Unix()%60 != 0 || end.Nanosecond() != 0 {
 		return score.ErrPeriod
 	}
+	r.publishMu.Lock()
+	defer r.publishMu.Unlock()
+	var started time.Time
+	if r.stats != nil {
+		started = time.Now()
+	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	m := eventMinute(end)
 	if r.started && m < r.head {
+		r.mu.Unlock()
 		return score.ErrExpired
 	}
 	r.advance(m)
 	previous := r.current.Load()
-	if !r.changed && previous.end.Equal(end) {
+	var sample instrument.Statistics
+	if r.stats != nil {
+		sample = r.stats.Live
+		sample.AsOf = end
+	}
+	watermark := previous.watermark
+	if claim != nil {
+		watermark = *claim
+	}
+	if previous.revision != 0 && !r.changed && previous.end.Equal(end) {
+		if !previous.watermark.Equal(watermark) {
+			next := *previous
+			next.revision++
+			next.watermark = watermark
+			r.current.Store(&next)
+		}
+		if r.stats != nil {
+			last, _ := r.stats.Read()
+			sample.WindowKeys, sample.PublishedRows = last.WindowKeys, last.PublishedRows
+			r.stats.Finish(sample, started)
+		}
+		r.mu.Unlock()
 		return nil
 	}
-	var boards map[time.Duration]map[string]S
-	if !r.changed {
-		boards = previous.boards
-	} else if r.incremental {
-		boards = make(map[time.Duration]map[string]S, len(r.windows))
-		for i := range r.windows {
-			w := &r.windows[i]
-			groups := make(map[string]S, len(w.groups))
+
+	next := &generation[T, S]{
+		end: end, revision: previous.revision + 1, watermark: watermark,
+		buckets: make(map[int64]*bucketData[T], len(r.buckets)),
+		minutes: make([]int64, 0, len(r.buckets)),
+		boards:  make(map[time.Duration]map[string]S, len(r.windows)),
+		mode:    r.mode, maxK: r.maxK, retention: r.retention, rank: r.rank,
+	}
+	changes := make(map[int64]change[T])
+	for minute, b := range r.buckets {
+		if minute == m {
+			continue // the open minute cannot affect this publication
+		}
+		next.minutes = append(next.minutes, minute)
+		next.buckets[minute] = b.base
+		if b.pending != nil {
+			b.frozen, b.pending = b.pending, nil
+			changes[minute] = change[T]{b, b.base, b.frozen}
+		}
+	}
+	r.changed = false
+	r.mu.Unlock()
+
+	slices.Sort(next.minutes)
+	for minute, c := range changes {
+		next.buckets[minute] = mergeBucket(c.base, c.patch)
+	}
+	for i := range r.windows {
+		w := &r.windows[i]
+		if r.incremental {
+			w.refresh(previous, next, changes)
+			boards := make(map[string]S, len(w.groups))
 			for name, g := range w.groups {
 				if g.dirty {
-					g.top = r.snapshot(name, g.scores)
+					g.top = next.rank(g.scores, next.maxK, labelLookup(g.labels))
 					g.dirty = false
 				}
-				groups[name] = g.top
+				if r.stats != nil {
+					sample.WindowKeys += uint64(len(g.scores))
+					sample.PublishedRows += uint64(min(len(g.scores), r.maxK))
+				}
+				boards[name] = g.top
 			}
-			boards[w.width] = groups
+			next.boards[w.width] = boards
+		} else {
+			boards, rows := next.aggregateBoards(m-int64(w.width/time.Minute), m)
+			next.boards[w.width] = boards
+			sample.PublishedRows += rows
 		}
-	} else {
-		boards = r.aggregateBoards()
 	}
-	r.current.Store(&generation[S]{end: end, boards: boards})
-	r.changed = false
+
+	r.mu.Lock()
+	for minute, c := range changes {
+		c.writer.base, c.writer.frozen = next.buckets[minute], nil
+	}
+	r.current.Store(next)
+	if r.stats != nil {
+		r.stats.Finish(sample, started)
+	}
+	r.mu.Unlock()
 	return nil
 }
 
-// Floating-point subtraction cannot in general undo addition; neither can
-// MAX be inverted. Re-aggregate these modes from the retained minute scores,
-// in chronological order to keep floating-point grouping reproducible.
-func (r *Store[T, S]) aggregateBoards() map[time.Duration]map[string]S {
-	minutes := make([]int64, 0, len(r.buckets))
-	for m := range r.buckets {
-		if m < r.head {
-			minutes = append(minutes, m)
-		}
+func labelLookup(labels map[string]metadata.Object) func(string) metadata.Object {
+	if len(labels) == 0 {
+		return nil
 	}
-	slices.Sort(minutes)
-	boards := make(map[time.Duration]map[string]S, len(r.windows))
-	for _, w := range r.windows {
-		totals := make(bucket[T])
-		first, _ := slices.BinarySearch(minutes, r.head-int64(w.width/time.Minute))
-		for _, m := range minutes[first:] {
-			for group, part := range r.buckets[m] {
-				scores := totals[group]
-				if scores == nil {
-					scores = make(map[string]T)
-					totals[group] = scores
+	return func(k string) metadata.Object { return labels[k] }
+}
+
+func (g *generation[T, S]) interval(start, end int64) []int64 {
+	i, _ := slices.BinarySearch(g.minutes, start)
+	j, _ := slices.BinarySearch(g.minutes, end)
+	return g.minutes[i:j]
+}
+
+// Neither floating-point SUM nor MAX can be inverted. Fold complete minute
+// aggregates chronologically with the same rules as the retained-range API.
+func (g *generation[T, S]) aggregateBoards(start, end int64) (map[string]S, uint64) {
+	totals := make(bucket[T])
+	attributes := make(labels)
+	for _, m := range g.interval(start, end) {
+		for name, part := range g.buckets[m].scores {
+			ts := totals[name]
+			if ts == nil {
+				ts = make(map[string]T)
+				totals[name] = ts
+			}
+			for key, value := range part {
+				score.Combine(ts, key, value, g.mode)
+			}
+			if attrs := g.buckets[m].labels[name]; len(attrs) > 0 {
+				if attributes[name] == nil {
+					attributes[name] = make(map[string]metadata.Object)
 				}
-				for key, value := range part {
-					score.Combine(scores, key, value, r.mode)
+				for k, v := range attrs {
+					attributes[name][k] = v
 				}
 			}
 		}
-		groups := make(map[string]S, len(totals))
-		for name, scores := range totals {
-			groups[name] = r.snapshot(name, scores)
-		}
-		boards[w.width] = groups
 	}
-	return boards
+	var rows uint64
+	groups := make(map[string]S, len(totals))
+	for name, scores := range totals {
+		rows += uint64(min(len(scores), g.maxK))
+		groups[name] = g.rank(scores, g.maxK, labelLookup(attributes[name]))
+	}
+	return groups, rows
 }

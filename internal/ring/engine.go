@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/abhijit-dev82/chronorank/internal/instrument"
 	"github.com/abhijit-dev82/chronorank/internal/metadata"
 	"github.com/abhijit-dev82/chronorank/internal/score"
 )
@@ -15,6 +16,7 @@ const Horizon = 24 * time.Hour
 
 // Config controls retention, score aggregation and publication.
 type Config struct {
+	CollectStats       bool
 	Retention          time.Duration
 	Periods            []time.Duration
 	Mode               score.Mode
@@ -47,6 +49,7 @@ type eventFields[T score.Score] struct {
 // Engine owns the writer, publisher and current generation. Initialize it once
 // before use, and close it after the last write. An Engine must never be copied.
 type Engine[T score.Score, E eventInput[T], S any] struct {
+	stats    *instrument.Collector
 	cfg      Config
 	topK     func(map[string]T, int, func(string) metadata.Object) S
 	current  atomic.Pointer[generation[T, S]]
@@ -77,8 +80,10 @@ type receipt struct {
 }
 
 type publication[T score.Score, S any] struct {
-	next *generation[T, S]
-	done chan struct{}
+	sample  instrument.Statistics
+	started time.Time
+	next    *generation[T, S]
+	done    chan struct{}
 }
 
 // Init starts one writer and one ordered snapshot publisher on a fresh Engine.
@@ -105,6 +110,9 @@ func (e *Engine[T, E, S]) Init(cfg Config, topK func(map[string]T, int, func(str
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
+	}
+	if cfg.CollectStats {
+		e.stats = new(instrument.Collector)
 	}
 	e.cfg = cfg
 	e.topK = topK
@@ -166,6 +174,9 @@ func (e *Engine[T, E, S]) publish(jobs <-chan publication[T, S]) {
 	for job := range jobs {
 		job.next.rank(e.cfg.MaxK, e.topK)
 		e.current.Store(job.next)
+		if e.stats != nil {
+			e.stats.Finish(job.sample, job.started)
+		}
 		close(job.done)
 	}
 	close(e.done)
@@ -180,7 +191,7 @@ func (e *Engine[T, E, S]) run(now time.Time, jobs chan<- publication[T, S]) {
 	}
 	defer close(jobs)
 	layout := e.current.Load().layout
-	slots := state[T, S]{layout: layout, buckets: make([]writeBucket[T, S], layout.slots)}
+	slots := state[T, S]{stats: e.stats, layout: layout, buckets: make([]writeBucket[T, S], layout.slots)}
 	var inFlight <-chan struct{}
 	advance := func() {
 		if t := e.cfg.Now().UTC(); t.After(now) {
@@ -189,7 +200,15 @@ func (e *Engine[T, E, S]) run(now time.Time, jobs chan<- publication[T, S]) {
 	}
 	publish := func() {
 		done := make(chan struct{})
-		jobs <- publication[T, S]{next: slots.freeze(now), done: done}
+		job := publication[T, S]{done: done}
+		if e.stats != nil {
+			job.started = time.Now()
+		}
+		job.next = slots.freeze(now)
+		if e.stats != nil {
+			job.sample = slots.sample(now, e.cfg.MaxK)
+		}
+		jobs <- job
 		inFlight = done
 	}
 	for {
@@ -217,11 +236,17 @@ func (e *Engine[T, E, S]) run(now time.Time, jobs chan<- publication[T, S]) {
 				req.reply <- receipt{published: inFlight}
 			case opWriteOne:
 				err := e.apply(&slots, now, req.event)
+				if e.stats != nil {
+					slots.recordWrite(now, eventFields[T](req.event).At, err)
+				}
 				req.reply <- receipt{err: err}
 			case opWriteBatch:
 				var r receipt
 				for _, event := range req.batch {
 					r.err = e.apply(&slots, now, event)
+					if e.stats != nil {
+						slots.recordWrite(now, eventFields[T](event).At, r.err)
+					}
 					if r.err != nil {
 						break
 					}

@@ -178,10 +178,11 @@ func (c *cost) measure(f func()) {
 func main() {
 	churn := flag.Bool("churn", false, "replace each tenant's four flow keys every minute")
 	metadata := flag.Bool("metadata", false, "attach fixed, flow-specific JSON metadata to every observation")
+	stats := flag.Bool("stats", false, "collect ranker state counters at publication")
 	flag.Parse()
 	runtime.GOMAXPROCS(2)
 	r, err := chronorank.NewMinuteRanker[int64](chronorank.MinuteConfig{
-		Retention: retained * time.Minute, Windows: widths, MaxK: top, Mode: chronorank.Sum,
+		CollectStats: *stats, Retention: retained * time.Minute, Windows: widths, MaxK: top, Mode: chronorank.Sum,
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -238,6 +239,10 @@ func main() {
 	fmt.Printf("live_heap_MiB=%.2f peak_RSS_MiB=%.2f write_wall_ms/min=%.3f write_cpu_ms/min=%.3f publish_wall_ms/min=%.3f publish_cpu_ms/min=%.3f\n",
 		float64(m.HeapAlloc)/(1<<20), rss, write.wall.Seconds()*1000/measured, write.cpu.Seconds()*1000/measured,
 		publish.wall.Seconds()*1000/measured, publish.cpu.Seconds()*1000/measured)
+	if sample, ok := r.Stats(); ok {
+		fmt.Printf("buckets=%d bucket_groups=%d bucket_keys=%d window_keys=%d published_rows=%d created_keys=%d evicted_keys=%d accepted=%d late=%d rejected=%d last_publish=%s\n",
+			sample.OccupiedBuckets, sample.BucketGroups, sample.BucketKeys, sample.WindowKeys, sample.PublishedRows, sample.CreatedBucketKeys, sample.EvictedBucketKeys, sample.Accepted, sample.Late, sample.Rejected, sample.PublishDuration)
+	}
 	verify(r, &source)
 	for _, w := range widths[:2] {
 		const repeats = 2000

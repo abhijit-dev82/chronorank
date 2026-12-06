@@ -4,6 +4,10 @@ The gateway calls `chronorank.worker.v1.RankingWorker/TopK` on a ready replica o
 
 Each ranked entry can carry an immutable JSON object in the `metadata_json` bytes field. Empty bytes indicate absent metadata and are compatible with older workers. The gateway returns the winning entry's object under `metadata` in the HTTP response. Metadata contributes to the gateway's existing response-size limits.
 
+## Certified reads
+
+Managed gateways include `ownership_epoch` and the producer-certified `revision` in each TopK request. A point request also supplies the optional `point_key` and K=1. Workers validate the cut, interval and owner and echo `revision`, `ownership_epoch` and `complete` on success. An empty entry list for a complete point query denotes an absent key. An entry with a zero score denotes an observed key. Retry uses the same revision on another replica of that logical shard. [Managed routing and cutover](../../../ownership/README.md)
+
 ## Worker registration
 
 When the gateway uses dynamic membership, workers call `chronorank.worker.v1.ShardRegistry/Heartbeat` for each scope they serve. A registration identifies a logical shard by `(scope, shard_id)`. Keep the shard ID stable across restarts and generate a fresh `instance_id` for each worker process. Advertise the `grpc://host:port` or `grpcs://host:port` address the gateway can dial.
@@ -23,3 +27,7 @@ protoc --go_out=. --go_opt=paths=source_relative \
   --go-grpc_out=. --go-grpc_opt=paths=source_relative \
   api/worker/v1/worker.proto
 ```
+
+## Certified reads
+
+Managed scopes use the same RPC with a nonempty `revision` and `ownership_epoch`. A present `point_key` selects an exact single-key query with K=1. The worker must echo both identifiers and mark the interval complete. The gateway validates the worker's lease and key ownership. An older worker that ignores the added fields cannot satisfy a strict request. [Certificate, HTTP and recovery semantics](../../../../docs/certified-queries.md)

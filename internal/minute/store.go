@@ -10,16 +10,18 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/abhijit-dev82/chronorank/internal/instrument"
 	"github.com/abhijit-dev82/chronorank/internal/metadata"
 	"github.com/abhijit-dev82/chronorank/internal/score"
 )
 
 // Config sets the minute retention, published intervals and ranking policy.
 type Config struct {
-	Retention time.Duration
-	Windows   []time.Duration
-	MaxK      int
-	Mode      score.Mode
+	CollectStats bool
+	Retention    time.Duration
+	Windows      []time.Duration
+	MaxK         int
+	Mode         score.Mode
 }
 
 type event[T score.Score] struct {
@@ -30,23 +32,21 @@ type event[T score.Score] struct {
 	Metadata metadata.Object
 }
 
-// A bucket has one aggregate per observed group and key. The writer
-// alone owns buckets and running totals. Readers only see sorted Top-K copies.
-type bucket[T score.Score] map[string]map[string]T
-
 // Store owns the mutable buckets and immutable published generation. Call
 // Init on a new Store before use. An initialized Store must never be copied.
 type Store[T score.Score, S any] struct {
+	stats       *instrument.Collector
 	mu          sync.Mutex
+	publishMu   sync.Mutex
 	rank        func(map[string]T, int, func(string) metadata.Object) S
-	current     atomic.Pointer[generation[S]]
+	current     atomic.Pointer[generation[T, S]]
 	retention   int64 // minutes
 	maxK        int
 	mode        score.Mode
 	incremental bool  // integer sum is invertible, including native overflow
-	head        int64 // newest open minute, also the end of current running totals
+	head        int64 // newest open minute used for writer-side admission and expiry
 	started     bool
-	buckets     map[int64]bucket[T]
+	buckets     map[int64]*writerBucket[T]
 	attributes  map[string]map[string]keyMetadata // only groups that use metadata
 	windows     []window[T, S]
 	changed     bool
@@ -77,12 +77,15 @@ func (r *Store[T, S]) Init(cfg Config, rank func(map[string]T, int, func(string)
 		cfg.Windows = append(cfg.Windows, cfg.Retention)
 	}
 	var zero T
+	if cfg.CollectStats {
+		r.stats = new(instrument.Collector)
+	}
 	r.rank = rank
 	r.retention = int64(cfg.Retention / time.Minute)
 	r.maxK = cfg.MaxK
 	r.mode = cfg.Mode
 	r.incremental = cfg.Mode == score.Sum && reflect.TypeOf(zero).Kind() == reflect.Int64
-	r.buckets = make(map[int64]bucket[T])
+	r.buckets = make(map[int64]*writerBucket[T])
 	boards := make(map[time.Duration]map[string]S, len(cfg.Windows))
 	for _, width := range cfg.Windows {
 		_, duplicate := boards[width]
@@ -92,7 +95,7 @@ func (r *Store[T, S]) Init(cfg Config, rank func(map[string]T, int, func(string)
 		r.windows = append(r.windows, window[T, S]{width: width, groups: make(map[string]*group[T, S])})
 		boards[width] = nil
 	}
-	r.current.Store(&generation[S]{boards: boards})
+	r.current.Store(&generation[T, S]{boards: boards})
 	return nil
 }
 
@@ -113,9 +116,17 @@ func WriteBatch[T score.Score, S any, E ~struct {
 	Key      string
 	Score    T
 	Metadata metadata.Object
-}](r *Store[T, S], events []E) (int, error) {
+}](r *Store[T, S], events []E) (accepted int, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.stats != nil {
+		defer func() {
+			r.stats.Live.Accepted += uint64(accepted)
+			if err != nil {
+				r.stats.Live.Rejected++
+			}
+		}()
+	}
 	for i := range events {
 		e := event[T](events[i])
 		minute := eventMinute(e.At)
@@ -133,30 +144,20 @@ func WriteBatch[T score.Score, S any, E ~struct {
 		r.advance(minute)
 		b := r.buckets[minute]
 		if b == nil {
-			b = make(bucket[T])
+			b = new(writerBucket[T])
 			r.buckets[minute] = b
-		}
-		scores := b[e.Group]
-		if scores == nil {
-			scores = make(map[string]T)
-			b[e.Group] = scores
-		}
-		if !r.incremental {
-			score.Combine(scores, e.Key, e.Score, r.mode)
-		} else if minute == r.head {
-			// The open minute enters running totals on the next advance.
-			scores[e.Key] += e.Score
-		} else {
-			old, exists := scores[e.Key]
-			scores[e.Key] = old + e.Score
-			for j := range r.windows {
-				w := &r.windows[j]
-				if minute >= r.head-int64(w.width/time.Minute) {
-					w.group(e.Group).add(e.Key, e.Score, !exists)
-				}
+			if r.stats != nil {
+				r.stats.Live.OccupiedBuckets++
 			}
 		}
-		if minute < r.head {
+		if e.Metadata != (metadata.Object{}) {
+			e.Metadata = r.attributes[e.Group][e.Key].value
+		}
+		newKey, changed := b.write(e.Group, e.Key, e.Score, e.Metadata, r.mode)
+		if r.stats != nil {
+			r.recordWrite(b, e.Group, minute, newKey)
+		}
+		if changed && minute < r.head {
 			r.changed = true
 		}
 	}
@@ -165,16 +166,16 @@ func WriteBatch[T score.Score, S any, E ~struct {
 
 // For small advances visit only the elapsed minute IDs. On a long idle gap
 // walk the occupied buckets once, independently of the wall-clock gap.
-func (r *Store[T, S]) visit(start, end int64, f func(int64, bucket[T])) {
-	if end-start <= int64(len(r.buckets)) {
+func visit[B any](buckets map[int64]B, start, end int64, f func(int64, B)) {
+	if end-start <= int64(len(buckets)) {
 		for m := start; m < end; m++ {
-			if b := r.buckets[m]; b != nil {
+			if b, ok := buckets[m]; ok {
 				f(m, b)
 			}
 		}
 		return
 	}
-	for m, b := range r.buckets {
+	for m, b := range buckets {
 		if m >= start && m < end {
 			f(m, b)
 		}
@@ -189,30 +190,16 @@ func (r *Store[T, S]) advance(next int64) {
 	if next <= r.head {
 		return
 	}
-	if r.incremental {
-		for i := range r.windows {
-			w := &r.windows[i]
-			n := int64(w.width / time.Minute)
-			if next-r.head >= n {
-				clear(w.groups)
-			} else {
-				r.visit(r.head-n, next-n, func(_ int64, b bucket[T]) { w.remove(b) })
-			}
-			// No stored minute can be ahead of the old head. Only its open
-			// bucket can enter the new interval, even on a multi-year jump.
-			if r.head >= next-n {
-				for name, scores := range r.buckets[r.head] {
-					g := w.group(name)
-					for key, score := range scores {
-						g.add(key, score, true)
-					}
-				}
-			}
-		}
-	}
-	r.visit(r.head-r.retention, next-r.retention, func(m int64, b bucket[T]) {
+	visit(r.buckets, r.head-r.retention, next-r.retention, func(m int64, b *writerBucket[T]) {
 		if r.attributes != nil {
 			r.expireMetadata(m, b)
+		}
+		if r.stats != nil {
+			s := &r.stats.Live
+			s.OccupiedBuckets--
+			s.BucketKeys -= b.statsKeys
+			s.BucketGroups -= b.statsGroups
+			s.EvictedBucketKeys += b.statsKeys
 		}
 		delete(r.buckets, m)
 	})

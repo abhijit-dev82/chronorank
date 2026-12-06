@@ -57,6 +57,11 @@ message TopKRequest {
   optional string tenant = 4;
   // Scope selected by the gateway. Earlier gateways omit this field.
   string scope = 5;
+  // Immutable publication digest, covering the source offsets and watermark.
+  string revision = 6;
+  int64 ownership_epoch = 7;
+  // Presence selects exact lookup, including keys below the Top-K cutoff.
+  optional string point_key = 8;
 }
 
 message TopKResponse {
@@ -71,6 +76,10 @@ message TopKResponse {
   string shard_id = 5;
   string replica_id = 6;
   string instance_id = 7;
+  string revision = 8;
+  int64 ownership_epoch = 9;
+  // True only after the certified interval and source offsets have been verified.
+  bool complete = 10;
 }
 
 message RankEntry {

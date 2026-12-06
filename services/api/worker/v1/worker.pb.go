@@ -228,7 +228,12 @@ type TopKRequest struct {
 	// Omit this field to query the shard's all-tenant board.
 	Tenant *string `protobuf:"bytes,4,opt,name=tenant,proto3,oneof" json:"tenant,omitempty"`
 	// Scope selected by the gateway. Earlier gateways omit this field.
-	Scope         string `protobuf:"bytes,5,opt,name=scope,proto3" json:"scope,omitempty"`
+	Scope string `protobuf:"bytes,5,opt,name=scope,proto3" json:"scope,omitempty"`
+	// Immutable publication digest, covering the source offsets and watermark.
+	Revision       string `protobuf:"bytes,6,opt,name=revision,proto3" json:"revision,omitempty"`
+	OwnershipEpoch int64  `protobuf:"varint,7,opt,name=ownership_epoch,json=ownershipEpoch,proto3" json:"ownership_epoch,omitempty"`
+	// Presence selects exact lookup, including keys below the Top-K cutoff.
+	PointKey      *string `protobuf:"bytes,8,opt,name=point_key,json=pointKey,proto3,oneof" json:"point_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -298,6 +303,27 @@ func (x *TopKRequest) GetScope() string {
 	return ""
 }
 
+func (x *TopKRequest) GetRevision() string {
+	if x != nil {
+		return x.Revision
+	}
+	return ""
+}
+
+func (x *TopKRequest) GetOwnershipEpoch() int64 {
+	if x != nil {
+		return x.OwnershipEpoch
+	}
+	return 0
+}
+
+func (x *TopKRequest) GetPointKey() string {
+	if x != nil && x.PointKey != nil {
+		return *x.PointKey
+	}
+	return ""
+}
+
 type TopKResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Publication used to rank all entries; must match the request end.
@@ -307,10 +333,14 @@ type TopKResponse struct {
 	Entries []*RankEntry `protobuf:"bytes,3,rep,name=entries,proto3" json:"entries,omitempty"`
 	// The serving worker's configured identity and current process lease.
 	// The gateway verifies all four fields against the selected HA replica.
-	Scope         string `protobuf:"bytes,4,opt,name=scope,proto3" json:"scope,omitempty"`
-	ShardId       string `protobuf:"bytes,5,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
-	ReplicaId     string `protobuf:"bytes,6,opt,name=replica_id,json=replicaId,proto3" json:"replica_id,omitempty"`
-	InstanceId    string `protobuf:"bytes,7,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
+	Scope          string `protobuf:"bytes,4,opt,name=scope,proto3" json:"scope,omitempty"`
+	ShardId        string `protobuf:"bytes,5,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
+	ReplicaId      string `protobuf:"bytes,6,opt,name=replica_id,json=replicaId,proto3" json:"replica_id,omitempty"`
+	InstanceId     string `protobuf:"bytes,7,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
+	Revision       string `protobuf:"bytes,8,opt,name=revision,proto3" json:"revision,omitempty"`
+	OwnershipEpoch int64  `protobuf:"varint,9,opt,name=ownership_epoch,json=ownershipEpoch,proto3" json:"ownership_epoch,omitempty"`
+	// True only after the certified interval and source offsets have been verified.
+	Complete      bool `protobuf:"varint,10,opt,name=complete,proto3" json:"complete,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -392,6 +422,27 @@ func (x *TopKResponse) GetInstanceId() string {
 		return x.InstanceId
 	}
 	return ""
+}
+
+func (x *TopKResponse) GetRevision() string {
+	if x != nil {
+		return x.Revision
+	}
+	return ""
+}
+
+func (x *TopKResponse) GetOwnershipEpoch() int64 {
+	if x != nil {
+		return x.OwnershipEpoch
+	}
+	return 0
+}
+
+func (x *TopKResponse) GetComplete() bool {
+	if x != nil {
+		return x.Complete
+	}
+	return false
 }
 
 type RankEntry struct {
@@ -477,14 +528,19 @@ const file_api_worker_v1_worker_proto_rawDesc = "" +
 	"\x05scope\x18\x01 \x01(\tR\x05scope\x12\x19\n" +
 	"\bshard_id\x18\x02 \x01(\tR\ashardId\x12\x1f\n" +
 	"\vinstance_id\x18\x03 \x01(\tR\n" +
-	"instanceId\"\xae\x01\n" +
+	"instanceId\"\xa3\x02\n" +
 	"\vTopKRequest\x12,\n" +
 	"\x03end\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x03end\x12%\n" +
 	"\x0ewindow_minutes\x18\x02 \x01(\x03R\rwindowMinutes\x12\f\n" +
 	"\x01k\x18\x03 \x01(\rR\x01k\x12\x1b\n" +
 	"\x06tenant\x18\x04 \x01(\tH\x00R\x06tenant\x88\x01\x01\x12\x14\n" +
-	"\x05scope\x18\x05 \x01(\tR\x05scopeB\t\n" +
-	"\a_tenant\"\x88\x02\n" +
+	"\x05scope\x18\x05 \x01(\tR\x05scope\x12\x1a\n" +
+	"\brevision\x18\x06 \x01(\tR\brevision\x12'\n" +
+	"\x0fownership_epoch\x18\a \x01(\x03R\x0eownershipEpoch\x12 \n" +
+	"\tpoint_key\x18\b \x01(\tH\x01R\bpointKey\x88\x01\x01B\t\n" +
+	"\a_tenantB\f\n" +
+	"\n" +
+	"_point_key\"\xe9\x02\n" +
 	"\fTopKResponse\x12/\n" +
 	"\x05as_of\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x04asOf\x12\x1b\n" +
 	"\tmetric_id\x18\x02 \x01(\tR\bmetricId\x129\n" +
@@ -494,7 +550,11 @@ const file_api_worker_v1_worker_proto_rawDesc = "" +
 	"\n" +
 	"replica_id\x18\x06 \x01(\tR\treplicaId\x12\x1f\n" +
 	"\vinstance_id\x18\a \x01(\tR\n" +
-	"instanceId\"t\n" +
+	"instanceId\x12\x1a\n" +
+	"\brevision\x18\b \x01(\tR\brevision\x12'\n" +
+	"\x0fownership_epoch\x18\t \x01(\x03R\x0eownershipEpoch\x12\x1a\n" +
+	"\bcomplete\x18\n" +
+	" \x01(\bR\bcomplete\"t\n" +
 	"\tRankEntry\x12\x15\n" +
 	"\x03key\x18\x01 \x01(\tH\x00R\x03key\x88\x01\x01\x12\x19\n" +
 	"\x05score\x18\x02 \x01(\x03H\x01R\x05score\x88\x01\x01\x12#\n" +

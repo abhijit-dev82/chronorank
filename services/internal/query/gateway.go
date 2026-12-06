@@ -38,6 +38,7 @@ type Gateway struct {
 	workerv1.UnimplementedShardRegistryServer
 	registry *registry // local-file registry
 	shared   *pgStore  // shared registry, for multiple gateways and warm replicas
+	strict   *strictGateway
 	channels replicaChannels
 	routes   map[string][]workerv1.RankingWorkerClient
 	conns    []*grpc.ClientConn
@@ -114,6 +115,10 @@ type result struct {
 }
 
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/v2/top" || r.URL.Path == "/v2/point" {
+		g.serveStrict(w, r)
+		return
+	}
 	end := g.now().UTC().Truncate(time.Minute)
 	if r.URL.Path != "/v1/top" {
 		http.NotFound(w, r)
@@ -215,15 +220,27 @@ func (e *workerError) Error() string { return e.text }
 // An error from any worker cancels outstanding requests. The gateway does
 // not emit a response body until every contribution has been validated.
 func (g *Gateway) gather(ctx context.Context, workers []workerv1.RankingWorkerClient, request *workerv1.TopKRequest) (*rankapi.Board, error) {
+	var totalBytes atomic.Int64
+	boards, err := g.scatter(ctx, workers, request, &totalBytes)
+	if err != nil {
+		return nil, err
+	}
+	return mergeBoards(ctx, boards, request)
+}
+
+func (g *Gateway) scatter(ctx context.Context, workers []workerv1.RankingWorkerClient, request *workerv1.TopKRequest, totalBytes *atomic.Int64) ([]*rankapi.Board, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	boards := make([]*rankapi.Board, len(workers))
-	var totalBytes atomic.Int64
 	var next atomic.Int64
 	var wg sync.WaitGroup
 	var once sync.Once
 	var firstErr error
-	for i := 0; i < min(len(workers), maxFanout); i++ {
+	parallel := maxFanout
+	if request.Revision != "" {
+		parallel = 2
+	} // A wide strict query queues at most two RPCs ahead of another caller.
+	for i := 0; i < min(len(workers), parallel); i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -232,13 +249,25 @@ func (g *Gateway) gather(ctx context.Context, workers []workerv1.RankingWorkerCl
 				if index >= len(workers) {
 					return
 				}
-				select {
-				case g.slots <- struct{}{}:
-				case <-ctx.Done():
-					return
+				queued := time.Now()
+				if g.strict != nil {
+					if err := g.strict.limiter.acquire(ctx); err != nil {
+						return
+					}
+					g.strict.queueNanos.Add(time.Since(queued).Nanoseconds())
+				} else {
+					select {
+					case g.slots <- struct{}{}:
+					case <-ctx.Done():
+						return
+					}
 				}
-				board, err := fetch(ctx, workers[index], request, &totalBytes)
-				<-g.slots
+				board, err := fetch(ctx, workers[index], request, totalBytes)
+				if g.strict != nil {
+					g.strict.limiter.release()
+				} else {
+					<-g.slots
+				}
 				if err != nil {
 					once.Do(func() { firstErr = err; cancel() })
 					return
@@ -254,6 +283,10 @@ func (g *Gateway) gather(ctx context.Context, workers []workerv1.RankingWorkerCl
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	return boards, nil
+}
+
+func mergeBoards(ctx context.Context, boards []*rankapi.Board, request *workerv1.TopKRequest) (*rankapi.Board, error) {
 	// MergeTopK requires exclusive ownership of every key. Check all visible
 	// entries, including those that would be dropped by the final limit.
 	seen := make(map[string]struct{})
@@ -285,7 +318,14 @@ func fetch(ctx context.Context, client workerv1.RankingWorkerClient, req *worker
 			return nil, ctx.Err()
 		}
 		switch status.Code(err) {
-		case codes.InvalidArgument, codes.OutOfRange:
+		case codes.FailedPrecondition:
+			return nil, &workerError{http.StatusConflict, "incomplete coverage at the requested revision"}
+		case codes.OutOfRange:
+			if req.Revision != "" {
+				return nil, &workerError{http.StatusGone, "requested revision or coverage expired"}
+			}
+			fallthrough
+		case codes.InvalidArgument:
 			return nil, &workerError{http.StatusUnprocessableEntity, "worker does not support the requested window or k"}
 		case codes.DeadlineExceeded:
 			return nil, context.DeadlineExceeded
@@ -310,6 +350,9 @@ func fetch(ctx context.Context, client workerv1.RankingWorkerClient, req *worker
 	for i, e := range board.Entries {
 		if e == nil || e.Key == nil || e.Score == nil {
 			return nil, &workerError{http.StatusBadGateway, "worker entry requires a key and score"}
+		}
+		if req.PointKey != nil && *e.Key != *req.PointKey {
+			return nil, &workerError{http.StatusBadGateway, "worker returned a different point key"}
 		}
 		metadata, err := chronorank.ParseMetadata(e.MetadataJson)
 		if err != nil {

@@ -1,0 +1,58 @@
+diff --git a/services/internal/query/gateway.go b/services/internal/query/gateway.go
+--- a/services/internal/query/gateway.go
++++ b/services/internal/query/gateway.go
+@@ -34,6 +34,8 @@
+ )
+ 
+ // Gateway serves the HTTP client API and owns the outbound worker channels.
++var benchmarkQueue, benchmarkRegistry atomic.Int64
++
+ type Gateway struct {
+ 	workerv1.UnimplementedShardRegistryServer
+ 	registry *registry // local-file registry
+@@ -232,11 +234,13 @@
+ 				if index >= len(workers) {
+ 					return
+ 				}
++				queued := time.Now()
+ 				select {
+ 				case g.slots <- struct{}{}:
+ 				case <-ctx.Done():
+ 					return
+ 				}
++				benchmarkQueue.Add(time.Since(queued).Nanoseconds())
+ 				board, err := fetch(ctx, workers[index], request, &totalBytes)
+ 				<-g.slots
+ 				if err != nil {
+diff --git a/services/internal/query/ha.go b/services/internal/query/ha.go
+--- a/services/internal/query/ha.go
++++ b/services/internal/query/ha.go
+@@ -73,6 +73,7 @@
+ }
+ 
+ func (g *Gateway) snapshot(ctx context.Context, scope string) (int64, []pgShard, error) {
++	benchmarkRegistry.Add(1)
+ 	revision, shards, err := g.shared.snapshot(ctx, scope)
+ 	if err == nil {
+ 		return revision, shards, nil
+diff --git a/services/internal/query/benchmark_legacy_test.go b/services/internal/query/benchmark_legacy_test.go
+new file mode 100644
+--- /dev/null
++++ b/services/internal/query/benchmark_legacy_test.go
+@@ -0,0 +1,16 @@
++package query
++
++import (
++	"testing"
++	"time"
++)
++
++func benchCounts(g *Gateway) (int64, int64) { return benchmarkQueue.Load(), benchmarkRegistry.Load() }
++func benchmarkAPIs() []string               { return []string{"v1-original"} }
++func benchmarkTables() []string {
++	return []string{"chronorank_registry.shards", "chronorank_registry.scopes"}
++}
++func prepareBenchmarkAPI(b *testing.B, g *Gateway, scope, api string, end time.Time) (string, string) {
++	path := "/v1/top?scope=" + scope + "&window=5m"
++	return path + "&k=10", path + "&k=100"
++}

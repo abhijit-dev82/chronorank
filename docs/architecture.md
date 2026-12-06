@@ -93,3 +93,34 @@ flowchart TD
 At 10:32:40 the gateway requests the completed window **[10:17, 10:32)** from each worker in the requested scope. Supplying a tenant selects that tenant's group on each worker. The default backend answers from precomputed boards. The gateway requires every worker to return the pinned minute and returns an error if one cannot serve it. Exact merging requires every contribution to a given ranked key in that scope to reach the same worker, including contributions from different tenants when querying the all-tenant board. [Query gateway](../services/cmd/rankquery) · [Worker RPC](../services/api/worker/v1)
 
 In registration mode, the gateway persists the set of expected shard IDs. Each worker renews a lease for its address, process instance and readiness. With a shared PostgreSQL registry, every query pod reads the same logical shards and eligible replicas. It pins the query minute, retries a transient failure on another replica of the same shard, and admits one board per shard into the merge. A final registry read verifies the logical membership and the contributing instances. A scope needs at least one ready replica of every expected shard. Explicit retirement shrinks its membership. Single-gateway file registration admits one worker per shard, and static mode reads the expected addresses at startup. [Worker registration lifecycle](../examples/flowrank/README.md#register-workers-automatically) · [HA topology and query trace](ha-query.svg) · [HA deployment and failover](../examples/ha/README.md)
+
+## Managed query consistency
+
+A minute publisher detaches the changes to closed buckets, then releases the writer lock. A writer arriving during ranking starts a new patch and can look up the previous aggregate in the frozen patch or base bucket. The publisher builds whole-group score tables, selects the winners and swaps one immutable generation. Pinned readers keep the scores, metadata, watermark and revision from that generation. A same-minute correction appears in the next publication.
+
+For a managed scope, the producer chooses the Kafka partition from the key. The ownership manifest assigns every partition to a single logical shard. Both replicas of that shard see every contribution to a key before either one truncates its result to K. The producer certifies a common offset vector and event-time watermark in PostgreSQL. This creates the revision token used for distributed reads. [Operator setup and cutover](../services/ownership/README.md)
+
+```mermaid
+sequenceDiagram
+    participant C as HTTP client
+    participant G as Query pod
+    participant R as Shared registry
+    participant A as Shard A replica 1
+    participant B as Shard A replica 2
+    participant D as Shard B replica
+    C->>G: Top-K for scope, interval and revision
+    G->>R: Resolve certificate, epoch and owners on cache miss
+    par Logical shard A
+        G->>A: gRPC request at revision
+        A--xG: Unavailable
+        G->>B: Retry same revision
+        B-->>G: Certified A winners
+    and Logical shard B
+        G->>D: gRPC request at revision
+        D-->>G: Certified B winners
+    end
+    G->>R: Recheck epoch and contributing replica leases
+    G-->>C: Validated merged Top-K, revision and watermark
+```
+
+For a point query the gateway routes only to the owner derived from the manifest. When a contributing replica loses its lease before the final check, the gateway can replace that contribution at the same revision. A missing owner, insufficient source coverage, or an unavailable registry prevents a successful response. Workers can materialize an uncached certified revision from the retained archive using the token's exclusive offset in each partition. This permits a restarted replica to serve an earlier cut even as its live ingestion advances. Cold-query capacity therefore depends on SQL replay time and retained archive coverage. [Library recovery and checkpoint cost](minute-recovery.md)

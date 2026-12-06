@@ -6,6 +6,7 @@ import (
 	"maps"
 	"time"
 
+	"github.com/abhijit-dev82/chronorank/internal/instrument"
 	"github.com/abhijit-dev82/chronorank/internal/metadata"
 	"github.com/abhijit-dev82/chronorank/internal/score"
 )
@@ -134,6 +135,7 @@ func (l *eventLog[T]) accumulate(scores map[string]T, mode score.Mode, from, unt
 // vacant, so epoch zero is a valid window start. A clean bucket holds its most
 // recently detached view, which can be reused across publication generations.
 type state[T score.Score, S any] struct {
+	stats      *instrument.Collector
 	layout     *ringLayout
 	buckets    []writeBucket[T, S]
 	identities map[string]keyIdentity
@@ -161,6 +163,9 @@ func (s *state[T, S]) clear(b *writeBucket[T, S]) {
 		if len(s.identities) == 0 {
 			s.identities = nil
 		}
+	}
+	if s.stats != nil {
+		s.stats.Live.EvictedBucketKeys += uint64(len(b.scores))
 	}
 	clear(b.scores)
 	b.metadata = nil

@@ -19,9 +19,14 @@ func (r *Store[T, S]) trackMetadata(group, key string, value metadata.Object, mi
 		// first annotated event. Index those keys once to detect conflicts.
 		keys = make(map[string]keyMetadata)
 		for m, b := range r.buckets {
-			for k := range b[group] {
-				if prior, exists := keys[k]; !exists || m > prior.latest {
-					keys[k] = keyMetadata{latest: m}
+			for _, layer := range [...]*bucketData[T]{b.base, b.frozen, b.pending} {
+				if layer == nil {
+					continue
+				}
+				for k := range layer.scores[group] {
+					if prior, exists := keys[k]; !exists || m > prior.latest {
+						keys[k] = keyMetadata{latest: m}
+					}
 				}
 			}
 		}
@@ -47,30 +52,27 @@ func (r *Store[T, S]) trackMetadata(group, key string, value metadata.Object, mi
 	return nil
 }
 
-func (r *Store[T, S]) expireMetadata(minute int64, b bucket[T]) {
-	for group, scores := range b {
-		keys := r.attributes[group]
-		if keys == nil {
+func (r *Store[T, S]) expireMetadata(minute int64, b *writerBucket[T]) {
+	for _, layer := range [...]*bucketData[T]{b.base, b.frozen, b.pending} {
+		if layer == nil {
 			continue
 		}
-		for key := range scores {
-			if keys[key].latest == minute {
-				delete(keys, key)
+		for group, scores := range layer.scores {
+			keys := r.attributes[group]
+			if keys == nil {
+				continue
 			}
-		}
-		if len(keys) == 0 {
-			delete(r.attributes, group)
+			for key := range scores {
+				if keys[key].latest == minute {
+					delete(keys, key)
+				}
+			}
+			if len(keys) == 0 {
+				delete(r.attributes, group)
+			}
 		}
 	}
 	if len(r.attributes) == 0 {
 		r.attributes = nil
 	}
-}
-
-func (r *Store[T, S]) snapshot(group string, scores map[string]T) S {
-	var lookup func(string) metadata.Object
-	if keys := r.attributes[group]; keys != nil {
-		lookup = func(key string) metadata.Object { return keys[key].value }
-	}
-	return r.rank(scores, r.maxK, lookup)
 }

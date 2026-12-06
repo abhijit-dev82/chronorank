@@ -1,5 +1,7 @@
 # Minute ranking benchmarks
 
+See the [publication, historical query, checkpoint and statistics benchmarks](ranking-benchmarks.md) for the minute engine and managed service.
+
 With 960,000 distinct tenant-flow pairs over four hours, attaching 94 bytes of fixed JSON metadata per flow raised the minute ranker’s live heap from **171 to 353 MiB**. A published 15-minute board took about **112 ns** to look up and traverse in either case. Producing its 60-row JSON response took **21 µs** without metadata and **66 µs** with metadata. [Four-hour workload and results](#four-hours-and-1000-tenants)
 
 ## High-cardinality 5-minute and 15-minute reads

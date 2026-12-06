@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Minute publication now ranks detached aggregates while writes proceed. Pinned views expose a revision, an optional source watermark, exact historical `Range` and below-cutoff `Lookup`. [Publication and query benchmarks](docs/ranking-benchmarks.md)
+- Added opt-in single-owner routing with epoch-fenced migration, revision-pinned HTTP Top-K and point queries, and bounded replica failover. [Managed scope setup](services/ownership/README.md)
+- Added versioned aggregate checkpoints with opaque source positions and opt-in publication statistics on both ranking backends. Use keyed fields when constructing `Config` and `MinuteConfig` literals. [Checkpoint and restore](docs/minute-recovery.md)
+
 - Added optional immutable JSON metadata on observations and ranked entries, including PostgreSQL replay and gRPC and HTTP queries. Go callers using positional literals for `Event`, `WindowEvent`, or `RankEntry` should switch to named fields.
 
 - Added a shared PostgreSQL shard registry for multiple query gateways, warm worker replicas with stable identities, and bounded gRPC failover that merges one board per logical shard. [Kubernetes example and failure test](examples/ha/README.md)

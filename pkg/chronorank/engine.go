@@ -17,6 +17,7 @@ type Engine[T Score] struct {
 func New[T Score](cfg Config) (*Engine[T], error) {
 	e := new(Engine[T])
 	err := e.core.Init(ring.Config{
+		CollectStats:       cfg.CollectStats,
 		Retention:          cfg.Retention,
 		Periods:            cfg.Periods,
 		Mode:               score.Mode(cfg.Mode),

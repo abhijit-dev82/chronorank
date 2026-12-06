@@ -21,12 +21,17 @@ import (
 type rankingWorker struct {
 	workerv1.UnimplementedRankingWorkerServer
 	workerIdentity
+	strict   *strictArchive
 	rank     workerRanker
 	ready    *atomic.Bool
 	metricID string
 }
 
 func newRPCServer(rank workerRanker, ready *atomic.Bool, metricID string, identity workerIdentity, certFile, keyFile string) (*grpc.Server, error) {
+	return newWorkerServer(rank, ready, metricID, identity, certFile, keyFile, nil)
+}
+
+func newWorkerServer(rank workerRanker, ready *atomic.Bool, metricID string, identity workerIdentity, certFile, keyFile string, strict *strictArchive) (*grpc.Server, error) {
 	var options []grpc.ServerOption
 	if (certFile == "") != (keyFile == "") {
 		return nil, errors.New("configure both -grpc-cert and -grpc-key for TLS")
@@ -39,7 +44,7 @@ func newRPCServer(rank workerRanker, ready *atomic.Bool, metricID string, identi
 		options = append(options, grpc.Creds(creds))
 	}
 	server := grpc.NewServer(options...)
-	workerv1.RegisterRankingWorkerServer(server, &rankingWorker{workerIdentity: identity, rank: rank, ready: ready, metricID: metricID})
+	workerv1.RegisterRankingWorkerServer(server, &rankingWorker{workerIdentity: identity, rank: rank, strict: strict, ready: ready, metricID: metricID})
 	return server, nil
 }
 
@@ -81,6 +86,9 @@ func (w *rankingWorker) TopK(ctx context.Context, q *workerv1.TopKRequest) (*wor
 		return nil, status.Error(codes.InvalidArgument, "tenant must be nonempty when present")
 	}
 
+	if w.strict != nil || q.Revision != "" || q.PointKey != nil || q.OwnershipEpoch != 0 {
+		return w.strictRead(ctx, q)
+	}
 	top, err := pinnedTop(w.rank, q.GetTenant(), time.Duration(q.WindowMinutes)*time.Minute, end)
 	if errors.Is(err, errMinuteUnavailable) {
 		return nil, status.Error(codes.Unavailable, err.Error())

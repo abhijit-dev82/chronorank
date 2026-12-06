@@ -80,7 +80,29 @@ entry := five.At(0)
 fmt.Println(entry.Key, entry.Score) // checkout 50
 ```
 
-Integer SUM updates running totals as minutes enter and leave each window. MAX and floating-point SUM recompute from retained minute aggregates at publication. A bounded heap selects the best K entries. Holding a view pins one atomic publication across every group and window. A publication may briefly delay writers while readers use the previous view. [Runnable grouped example](pkg/chronorank/minute_example_test.go)
+Integer SUM updates running totals as minutes enter and leave each window. MAX and floating-point SUM recompute from retained minute aggregates at publication. A bounded heap selects the best K entries. Holding a view pins one atomic publication across every group and window. Publication detaches changed minutes under the writer lock. Writers can acknowledge new batches while the publisher ranks the captured data. [Runnable grouped example](pkg/chronorank/minute_example_test.go)
+
+## Query a pinned minute or recover a ranker
+
+Use a source-supplied event-time watermark when clients need complete results. A local revision identifies one publication on the same ranker and changes after a late correction at the same end. Pin a view once to read its coverage, ranking and exact key scores together.
+
+```go
+if err := r.PublishWithWatermark(end, sourceWatermark); err != nil { return err }
+view := r.View()
+start := end.Add(-37 * time.Minute)
+if err := view.Coverage(start, end); err != nil { return err }
+board, err := view.Range("east", start, end)
+if err != nil { return err }
+entry, found, err := view.Lookup("east", "checkout", start, end)
+```
+
+`Range` ranks complete per-key aggregates over the half-open UTC minute interval. `Lookup` returns metadata and an observed score even below the Top-K cutoff. An observed zero has `found=true`. Before the first publication reads return `ErrUnpublished`. Past the retention boundary they return `ErrExpired`, and a missing or lagging watermark makes `Coverage` return `ErrIncomplete`. Existing callers can use `Publish`, `Top`, `Range` and `Lookup` with observed data alone.
+
+To checkpoint a minute ranker, coordinate ingestion and source offsets, then call `cut := r.Checkpoint(nextOffsets)`. Resume writes once capture returns. Persist `cut.WriteTo(w)` to a fresh artifact and commit it atomically before acknowledging those offsets. On restart, `RestoreMinuteRanker[int64](reader)` returns a new ranker and its opaque next-offset bytes. Replay the suffix from those offsets. Version 1 stores the numeric type, configuration, open and corrected minutes, visible revision, watermark and a SHA-256 integrity check. Restore reads the complete artifact into memory. Release old checkpoints and views when their readers finish. [Checkpoint format, storage examples and recovery benchmarks](docs/minute-recovery.md)
+
+Set `CollectStats: true` in either engine configuration, then call `sample, enabled := r.Stats()`. The sample contains publication-time bucket, group, key and result counts, write and eviction counters and publication duration. `Accepted`, `Late` and `Rejected` start a new lifetime on restore. Group and key names never become labels. [Benchmark results and counter interpretation](docs/ranking-benchmarks.md)
+
+For distributed queries, managed scopes use versioned partition ownership and a shared PostgreSQL registry. Producers route each key to its assigned partition before ingestion. Use a producer-certified revision with `/v2/top` and `/v2/point` to query exact cross-shard results. A point read contacts its logical owner, and a board merges one successful reply per required owner. [Managed ownership and migration](services/ownership/README.md) · [Publishing a revision and querying it](docs/certified-queries.md)
 
 ## Return fixed metadata with a ranked key
 
