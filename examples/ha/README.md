@@ -2,9 +2,13 @@
 
 Run two query pods and two independently warmed workers for each logical shard. Both query pods use the same writable PostgreSQL database for membership. A worker may renew its lease through either pod. Clients send the usual HTTP request to the query Service.
 
-![Two query pods share PostgreSQL. Each warm replica consumes its shard’s Kafka topic and can maintain its own 5m, 15m and 30m rings. Pod 2 retries a failed replica and merges one result per shard.](../../docs/ha-query.svg)
+![In managed v2, two query pods share PostgreSQL. Kafka partitions map to two owners with two warm replicas each. A Top-K request retries within its shard and merges one board per owner. A single-key request retries only within the key's owner.](../../docs/ha-query.svg)
 
-[Open the full-size diagram](../../docs/ha-query.svg) · [Follow a sample through the rings](../../docs/ring-ranking.svg) · [Cross-gateway failover test](../../services/cmd/rankquery/ha_integration_test.go)
+[Open the managed routing diagram](../../docs/ha-query.svg) · [Set up partition ownership](../../services/ownership/README.md) · [Issue certified v2 queries](../../docs/certified-queries.md) · [Follow a sample through the rings](../../docs/ring-ranking.svg)
+
+## Legacy v1 Kubernetes example
+
+The manifests and smoke test below use `/v1/top` and a dedicated Kafka topic per logical shard.
 
 Each worker runs the normal database restore and independently reads **every partition** of its shard's Kafka topic. Give siblings the same scope, shard ID, topic, projection, periods and retention. Give each its own stable replica ID and directly addressable gRPC endpoint. The registry distinguishes successive processes with the same replica ID using a fresh instance ID. Logical shards within a scope must own disjoint ranking keys.
 
@@ -62,7 +66,7 @@ For `GET /v1/top?scope=fabric-a&window=15m&k=2`, the gateway pins the publicatio
 
 The result is **green = 30, amber = 19**. The gateway allocates one result slot per logical shard and verifies the responding scope, shard, replica, instance and publication minute. Before returning the merge, it checks the membership revision and the leases of the replicas that actually replied. A malformed reply or a changed logical membership fails the query. When every replica of a required shard is unavailable, the HTTP endpoint returns 503, or 504 if its deadline expires. The client never receives a successful partial ranking.
 
-The pinned minute aligns event-time windows. Replicas that have consumed different Kafka offsets can temporarily disagree about late samples within that window. A deployment that requires byte-identical reads across replicas during ingestion lag also needs publication tied to a common Kafka offset fence.
+The pinned minute aligns v1 event-time windows. Replicas that have consumed different Kafka offsets can temporarily disagree about late samples within that window. Managed v2 queries preserve the exact partition offsets across retries. [Certified query and failover traces](../../docs/architecture.md#managed-query-consistency)
 
 ## Reproduce the tests
 

@@ -1,6 +1,6 @@
 # Certified queries
 
-Use the PostgreSQL registry with a managed ownership epoch when callers need an exact score or a leaderboard they can revisit. The gateway accepts HTTP requests. Each gRPC call identifies the logical scope, ownership epoch, immutable data revision, group and UTC interval. A point query calls its key's owner. A leaderboard calls every distinct owner and merges one validated contribution per owner.
+Use the PostgreSQL registry with a managed ownership epoch when callers need an exact score or a leaderboard they can revisit. The gateway accepts HTTP requests. Each gRPC call identifies the logical scope, ownership epoch, immutable data revision, group and UTC interval. A point query calls its key's owner. A leaderboard calls every distinct owner and merges one validated contribution per owner. [Partition ownership and replica failover diagram](ha-query.svg)
 
 ## Publishing a revision
 

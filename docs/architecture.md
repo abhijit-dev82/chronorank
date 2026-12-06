@@ -77,6 +77,8 @@ The default worker backend uses a sparse table indexed by UTC minute. Each minut
 
 With `-engine rings`, the worker maintains the configured physical ring hierarchy for each active tenant and a separate hierarchy for all-tenant shard totals. The service assigns each event to its UTC minute because the HTTP contract accepts whole-minute endpoints. Publication flushes every group at the same logical minute and swaps one pointer to the set of pinned views. A window matching an aligned bucket returns its cached board. Other windows merge complete base buckets and clip the edges at read time. After a group's final event falls outside retention, publication releases its engine and goroutines. This backend retains event records and runs a writer and publisher per active group. [Worker implementation](../examples/flowrank/cmd/flowrank/boards.go)
 
+### Legacy v1 routing
+
 ```mermaid
 flowchart TD
     G["Gateway selects workers for scope fabric-a<br/>15m ending at 10:32 UTC"]
@@ -98,29 +100,11 @@ In registration mode, the gateway persists the set of expected shard IDs. Each w
 
 A minute publisher detaches the changes to closed buckets, then releases the writer lock. A writer arriving during ranking starts a new patch and can look up the previous aggregate in the frozen patch or base bucket. The publisher builds whole-group score tables, selects the winners and swaps one immutable generation. Pinned readers keep the scores, metadata, watermark and revision from that generation. A same-minute correction appears in the next publication.
 
-For a managed scope, the producer chooses the Kafka partition from the key. The ownership manifest assigns every partition to a single logical shard. Both replicas of that shard see every contribution to a key before either one truncates its result to K. The producer certifies a common offset vector and event-time watermark in PostgreSQL. This creates the revision token used for distributed reads. [Operator setup and cutover](../services/ownership/README.md)
+![Managed HA topology for scope fabric. Shard A owns Kafka partitions 0 and 2, and shard B owns 1 and 3. The Top-2 trace retries a sibling and merges one reply per owner. The point trace follows one key to its owner's replicas at the same revision.](ha-query.svg)
 
-```mermaid
-sequenceDiagram
-    participant C as HTTP client
-    participant G as Query pod
-    participant R as Shared registry
-    participant A as Shard A replica 1
-    participant B as Shard A replica 2
-    participant D as Shard B replica
-    C->>G: Top-K for scope, interval and revision
-    G->>R: Resolve certificate, epoch and owners on cache miss
-    par Logical shard A
-        G->>A: gRPC request at revision
-        A--xG: Unavailable
-        G->>B: Retry same revision
-        B-->>G: Certified A winners
-    and Logical shard B
-        G->>D: gRPC request at revision
-        D-->>G: Certified B winners
-    end
-    G->>R: Recheck epoch and contributing replica leases
-    G-->>C: Validated merged Top-K, revision and watermark
-```
+In scope `fabric`, the producer hashes the ranking key to one of four Kafka partitions. The active manifest assigns partitions 0 and 2 to A and partitions 1 and 3 to B. Each warm replica independently reads the whole topic, checks each record's placement, and aggregates the keys its shard owns. Both query pods use the same PostgreSQL registry for the active epoch, replica leases and certified revision. The revision pins the exclusive offset for each partition and the source's event-time watermark. [Full-size diagram](ha-query.svg) · [Operator setup and cutover](../services/ownership/README.md)
 
-For a point query the gateway routes only to the owner derived from the manifest. When a contributing replica loses its lease before the final check, the gateway can replace that contribution at the same revision. A missing owner, insufficient source coverage, or an unavailable registry prevents a successful response. Workers can materialize an uncached certified revision from the retained archive using the token's exclusive offset in each partition. This permits a restarted replica to serve an earlier cut even as its live ingestion advances. Cold-query capacity therefore depends on SQL replay time and retained archive coverage. [Library recovery and checkpoint cost](minute-recovery.md)
+- **Top-K.** For `/v2/top` with K=2, query pod 2 calls A0 and B0 over gRPC. A0 disconnects, so the pod retries A1 at revision R and keeps B0's reply. After validating the epoch, membership and contributing leases, pod 2 merges the two boards and returns **iris 30, amber 19**.
+- **Single key.** In a separate `/v2/point` request at R, query pod 1 hashes `pine` to partition 1, owned by B. B0 replies but loses its ready lease before the gateway validates the result. The pod replaces B0's reply with B1's at R and rechecks the registry. The client receives **pine 3** with `found=true`, even though pine ranks below B's Top-2. Only shard B receives worker RPCs.
+
+If neither replica of a required owner can serve the revision, the query fails. A restarted replica can reconstruct a certified minute view from the retained PostgreSQL archive at the token's exact offsets. [Certified query API and failure responses](certified-queries.md) · [Library recovery and checkpoint cost](minute-recovery.md)
