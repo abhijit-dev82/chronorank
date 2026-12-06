@@ -1,181 +1,189 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="1604" viewBox="0 0 1160 1604"
-     role="img" aria-labelledby="title desc">
-  <title id="title">ChronoRank HA · Two scopes, one millisecond</title>
-  <desc id="desc">Pod 1 resolves a signed handle for 10:15:05.250 inclusive to 10:15:05.251 exclusive UTC at east revision E42 and west revision W17. For Top-2, pod 2 calls both shard owners in each scope. East B0 fails. Ready replacement B1 restores PostgreSQL checkpoint E41, replays partition 1 offsets 240 through 247, and answers at E42. Pod 2 returns east iris 30 and amber 19, and west amber 24 and iris 21. A later point query through pod 1 still uses E42 after E43 is published. Pine maps to partition 1 and reaches only east B1 and west C0, returning 3 and 7. Both paths validate the pinned epochs, logical membership and expiry.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="1708" viewBox="0 0 1140 1708" role="img" aria-labelledby="title desc">
+  <title id="title">ChronoRank HA · Two-scope Helm deployment, pinned reads and ownership cutover</title>
+  <desc id="desc">Two HTTP query pods share a PostgreSQL registry. East and west each have one four-partition Kafka topic, one archiver and two shard owners with two warm workers per owner. After east/b-0 fails, a second query pod uses east/b-1 for the same pinned millisecond, merging one board per owner within each scope. The original pine scores stay at 3 and 7 despite an east correction. A later ownership cutover moves east partitions 1 and 3 to owner c at epoch 2. A fresh handle reads east at epoch 2, with west still at epoch 1 and the original west revision.</desc>
   <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#526c76"/></marker>
-    <g id="rings" fill="none" stroke-width="14">
-      <g transform="rotate(-90)" stroke-dashoffset="-0.9">
-        <circle r="77" stroke="#d5e5ec" stroke-dasharray="8.279276 1.8"/>
-        <circle r="57" stroke="#b8d0d8" stroke-dasharray="20.583848 1.8"/>
-        <circle r="37" stroke="#97b8bf" stroke-dasharray="27.259732 1.8"/>
-      </g>
-      <g stroke="#087460">
-        <path d="M-30.296 70.789A77 77 0 0 1 -37.718 67.129"/>
-        <path d="M-22.642 52.310A57 57 0 0 1 -39.664 40.936"/>
-        <path d="M-.900 36.989A37 37 0 0 1 -25.519 26.792"/>
-      </g>
-    </g>
     <style>
-      text {font-family:Inter,Helvetica,Arial,sans-serif}
-      .title {font-size:40px;font-weight:700;letter-spacing:-.8px}
-      .heading {font-size:26px;font-weight:700;letter-spacing:-.4px}
-      .label {font-size:20px;font-weight:650}
-      .body {font-size:17px} .note {font-size:15px}
-      .cap {font-size:13px;font-weight:700;letter-spacing:1.3px}
-      .code,.vector,.route {font-family:Menlo,Consolas,monospace}
-      .code {font-size:16px} .vector {font-size:15px} .route {font-size:15px}
-      .line {fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-    </style>
+    text { font-family: Inter, "Helvetica Neue", Arial, sans-serif; fill: #18373e }
+    .title { font-size: 42px; font-weight: 700; letter-spacing: -1px }
+    .section { font-size: 28px; font-weight: 700; letter-spacing: -.5px }
+    .node { font-size: 21px; font-weight: 700 }
+    .scope { font-size: 26px; font-weight: 700 }
+    .body { font-size: 18px }
+    .small { font-size: 16px }
+    .caption { font-size: 14px; font-weight: 700; letter-spacing: .9px }
+    .mono { font-family: Menlo, Consolas, monospace; font-size: 17px }
+    .white { fill: #fff } .soft { fill: #bfe0dc } .muted { fill: #49616a }
+    .east { fill: #076451 } .west { fill: #275689 } .rust { fill: #983e20 } .purple { fill: #634c77 }
+    .bold { font-weight: 700 }
+  </style>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 8 4 0 8Z" fill="#45616a" />
+    </marker>
+    <marker id="arrow-east" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 8 4 0 8Z" fill="#076451" />
+    </marker>
+    <marker id="arrow-west" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 8 4 0 8Z" fill="#275689" />
+    </marker>
   </defs>
-  <g fill="#16363f">
-    <rect x="0" y="0" width="1160" height="1604" rx="0" fill="#f2f6f6" stroke="none"/>
-    <rect x="0" y="0" width="1160" height="116" rx="0" fill="#173c46" stroke="none"/>
-    <text x="44" y="34" class="cap" fill="#c7e4dc">CHRONORANK  /  HIGH AVAILABILITY</text>
-    <text x="42" y="84" class="title" fill="#ffffff">Two scopes, one millisecond</text>
-    <path class="line" d="M713 23V93" stroke="#4f7077"/>
-    <text x="744" y="43" class="cap" fill="#c7e4dc">QUERY INTERVAL  /  UTC</text>
-    <text x="744" y="74" class="code" fill="#ffffff">[10:15:05.250, 10:15:05.251)</text>
-  <g id="resolve" aria-label="Resolve the two member revisions through either gateway pod">
-    <rect x="24" y="134" width="1112" height="218" rx="12" fill="#ffffff" stroke="#cadae0"/>
-    <text x="44" y="171" class="heading">Resolve the read handle</text>
-    <text x="1114" y="169" class="route" fill="#44606b" text-anchor="end">POST /v2/handles</text>
-    <rect x="45" y="192" width="174" height="64" rx="9" fill="#f3f7f8" stroke="#cadae0"/>
-    <text x="61" y="218" class="label">Client</text>
-    <text x="61" y="241" class="body" fill="#44606b">east + west</text>
-    <path class="line" d="M221 218H277" stroke="#526c76" marker-end="url(#arrow)"/>
-    <path class="line" d="M278 231H223" stroke="#526c76" marker-end="url(#arrow)"/>
-    <rect x="283" y="192" width="327" height="64" rx="9" fill="#f3f7f8" stroke="#cadae0"/>
-    <text x="300" y="216" class="label">HTTP query Service</text>
-    <rect x="300" y="222" width="140" height="26" rx="5" fill="#e3eef0" stroke="#c3d6db"/>
-    <rect x="451" y="222" width="140" height="26" rx="5" fill="#ffffff" stroke="#c3d6db"/>
-    <text x="370" y="240" class="note" text-anchor="middle">Query pod 1</text>
-    <text x="521" y="240" class="note" text-anchor="middle">Query pod 2</text>
-    <path class="line" d="M613 218H683" stroke="#526c76" marker-end="url(#arrow)"/>
-    <path class="line" d="M684 231H615" stroke="#526c76" marker-end="url(#arrow)"/>
-    <rect x="691" y="192" width="424" height="64" rx="9" fill="#f4f0f7" stroke="#cbbdd6"/>
-    <text x="710" y="218" class="label" fill="#644e7c">Shared PostgreSQL registry</text>
-    <text x="710" y="241" class="note" fill="#44606b">Certificates, ownership, membership and replica leases</text>
-    <text x="45" y="281" class="body">Pod 1 returns signed handle H with the interval and both revisions. H expires with its earliest member certificate.</text>
-    <rect x="45" y="295" width="525" height="40" rx="6" fill="#e6f3ed" stroke="#a9cdbf"/>
-    <rect x="590" y="295" width="525" height="40" rx="6" fill="#eaf1fa" stroke="#b3c9e0"/>
-    <text x="60" y="321" class="code" fill="#096b59">east   E42   /   epoch 7   /   membership 12</text>
-    <text x="605" y="321" class="code" fill="#315987">west   W17   /   epoch 3   /   membership 8</text>
+  <rect x="0" y="0" width="1140" height="1708" rx="0" fill="#eff4f3" stroke="none" />
+  <g id="heading" aria-label="ChronoRank high availability">
+    <rect x="0" y="0" width="1140" height="105" rx="0" fill="#173c45" stroke="none" />
+    <text x="44" y="32" class="caption soft">CHRONORANK   /   MANAGED V2</text>
+    <text x="42" y="81" class="title white">High availability across two scopes</text>
   </g>
-  <g id="top-k" aria-label="Top-2 through pod 2, both owners in east followed by both owners in west">
-    <rect x="24" y="370" width="1112" height="423" rx="12" fill="#ffffff" stroke="#cadae0"/>
-    <text x="44" y="408" class="heading">Top-2 through query pod 2</text>
-    <text x="1114" y="406" class="route" fill="#44606b" text-anchor="end">GET /v2/handles/top?handle=H&amp;k=2</text>
-    <text x="45" y="438" class="body">Pod 2 visits east, then west. Each gRPC call carries its scope’s revision, epoch and the exact interval from H.</text>
-    <rect x="45" y="456" width="525" height="307" rx="9" fill="#fbfdfd" stroke="#a9cdbf"/>
-    <rect x="46" y="457" width="523" height="51" rx="8" fill="#e6f3ed" stroke="none"/>
-    <text x="60" y="489" class="label" fill="#096b59">east  /  E42</text>
-    <text x="555" y="488" class="note" fill="#44606b" text-anchor="end">Kafka topic · east-metrics</text>
-    <path class="line" d="M307 510V523H176V540" stroke="#096b59" marker-end="url(#arrow)"/>
-    <path class="line" d="M307 523H439V540" stroke="#096b59" marker-end="url(#arrow)"/>
-    <rect x="58" y="545" width="244" height="112" rx="6" fill="#ffffff" stroke="#a9cdbf"/>
-    <text x="70" y="572" class="label" fill="#096b59">Shard A  ·  P0 + P2</text>
-    <text x="70" y="597" class="note" fill="#44606b">A0 replies at E42</text>
-    <text x="70" y="618" class="note" fill="#44606b">A1 stays warm</text>
-    <text x="70" y="644" class="code">amber 19  ·  moss 11</text>
-    <rect x="313" y="545" width="244" height="112" rx="6" fill="#ffffff" stroke="#a9cdbf"/>
-    <text x="325" y="572" class="label" fill="#096b59">Shard B  ·  P1 + P3</text>
-    <text x="325" y="597" class="note" fill="#a33c30">B0 fails → retry B1</text>
-    <text x="325" y="618" class="note" fill="#44606b">B1 rebuilds E42 (below)</text>
-    <text x="325" y="644" class="code">iris 30  ·  cedar 14</text>
-    <path class="line" d="M176 658V672H307" stroke="#096b59"/>
-    <path class="line" d="M439 658V672H307V688" stroke="#096b59" marker-end="url(#arrow)"/>
-    <rect x="58" y="691" width="499" height="56" rx="6" fill="#096b59" stroke="none"/>
-    <text x="71" y="713" class="cap" fill="#ffffff">POD 2 MERGES AT E42</text>
-    <text x="71" y="736" class="label" fill="#ffffff">1. iris 30   ·   2. amber 19</text>
-    <rect x="590" y="456" width="525" height="307" rx="9" fill="#fbfdfd" stroke="#b3c9e0"/>
-    <rect x="591" y="457" width="523" height="51" rx="8" fill="#eaf1fa" stroke="none"/>
-    <text x="605" y="489" class="label" fill="#315987">west  /  W17</text>
-    <text x="1100" y="488" class="note" fill="#44606b" text-anchor="end">Kafka topic · west-metrics</text>
-    <path class="line" d="M852 510V523H721V540" stroke="#315987" marker-end="url(#arrow)"/>
-    <path class="line" d="M852 523H984V540" stroke="#315987" marker-end="url(#arrow)"/>
-    <rect x="603" y="545" width="244" height="112" rx="6" fill="#ffffff" stroke="#b3c9e0"/>
-    <text x="615" y="572" class="label" fill="#315987">Shard C  ·  P1 + P3</text>
-    <text x="615" y="597" class="note" fill="#44606b">C0 replies at W17</text>
-    <text x="615" y="618" class="note" fill="#44606b">C1 stays warm</text>
-    <text x="615" y="644" class="code">iris 21  ·  cedar 16</text>
-    <rect x="858" y="545" width="244" height="112" rx="6" fill="#ffffff" stroke="#b3c9e0"/>
-    <text x="870" y="572" class="label" fill="#315987">Shard D  ·  P0 + P2</text>
-    <text x="870" y="597" class="note" fill="#44606b">D0 replies at W17</text>
-    <text x="870" y="618" class="note" fill="#44606b">D1 stays warm</text>
-    <text x="870" y="644" class="code">amber 24  ·  moss 8</text>
-    <path class="line" d="M721 658V672H852" stroke="#315987"/>
-    <path class="line" d="M984 658V672H852V688" stroke="#315987" marker-end="url(#arrow)"/>
-    <rect x="603" y="691" width="499" height="56" rx="6" fill="#315987" stroke="none"/>
-    <text x="616" y="713" class="cap" fill="#ffffff">POD 2 MERGES AT W17</text>
-    <text x="616" y="736" class="label" fill="#ffffff">1. amber 24   ·   2. iris 21</text>
-    <text x="45" y="783" class="note" fill="#44606b">Replicas follow their scope’s Kafka topic and rank their owner’s keys. The gateway accepts one board per owner.</text>
+  <g id="helm-deployment" aria-label="Managed Helm deployment and its shared services">
+    <rect x="26" y="123" width="1088" height="533" rx="12" fill="#ffffff" stroke="#cad8da" />
+    <text x="48" y="162" class="section">Two query pods, four shard owners</text>
+    <text x="1091" y="159" class="caption muted" text-anchor="end">KUBERNETES   /   HELM DEFAULTS</text>
+    <rect x="49" y="189" width="166" height="77" rx="8" fill="#f4f7f7" stroke="#cad8da" />
+    <text x="65" y="222" class="node">Client</text>
+    <text x="65" y="247" class="small muted">Top-K or point</text>
+    <path d="M218 229H323" fill="none" stroke="#45616a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)" />
+    <text x="269" y="216" class="caption muted" text-anchor="middle">HTTP</text>
+    <rect x="328" y="189" width="400" height="77" rx="8" fill="#f4f7f7" stroke="#cad8da" />
+    <text x="345" y="217" class="node">chronorank-query</text>
+    <text x="706" y="215" class="caption muted" text-anchor="end">HTTP SERVICE</text>
+    <rect x="345" y="228" width="162" height="29" rx="5" fill="#ffffff" stroke="#becfd2" />
+    <text x="426" y="248" class="small bold" text-anchor="middle">Query pod 1</text>
+    <rect x="524" y="228" width="162" height="29" rx="5" fill="#ffffff" stroke="#becfd2" />
+    <text x="605" y="248" class="small bold" text-anchor="middle">Query pod 2</text>
+    <path d="M731 229H792" fill="none" stroke="#45616a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)" />
+    <text x="760" y="216" class="caption muted" text-anchor="middle">SQL</text>
+    <rect x="798" y="189" width="292" height="77" rx="8" fill="#f3eff6" stroke="#d4c7dc" />
+    <text x="815" y="221" class="node purple">PostgreSQL registry</text>
+    <text x="815" y="246" class="small muted">Epochs, certificates, ready leases</text>
+    <path d="M528 267V301H306V322" fill="none" stroke="#45616a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)" />
+    <path d="M528 301H836V322" fill="none" stroke="#45616a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)" />
+    <text x="547" y="290" class="small muted">Direct gRPC to registered workers</text>
+    <g id="east-deployment" aria-label="east at ownership epoch 1">
+      <rect x="49" y="328" width="510" height="232" rx="9" fill="#e9f5ed" stroke="#adcec0" />
+      <text x="65" y="360" class="scope east">east</text>
+      <text x="542" y="358" class="caption east" text-anchor="end">OWNERSHIP EPOCH 1</text>
+      <rect x="65" y="375" width="231" height="83" rx="6" fill="#ffffff" stroke="#adcec0" />
+      <text x="79" y="403" class="node east">Owner a</text>
+      <text x="282" y="401" class="small muted" text-anchor="end">P0 + P2</text>
+      <rect x="78" y="414" width="98" height="30" rx="4" fill="#e9f5ed" stroke="none" />
+      <text x="127" y="435" class="mono east" text-anchor="middle">a-0</text>
+      <rect x="184" y="414" width="98" height="30" rx="4" fill="#e9f5ed" stroke="none" />
+      <text x="233" y="435" class="mono east" text-anchor="middle">a-1</text>
+      <rect x="313" y="375" width="231" height="83" rx="6" fill="#ffffff" stroke="#adcec0" />
+      <text x="327" y="403" class="node east">Owner b</text>
+      <text x="530" y="401" class="small muted" text-anchor="end">P1 + P3</text>
+      <rect x="326" y="414" width="98" height="30" rx="4" fill="#e9f5ed" stroke="none" />
+      <text x="375" y="435" class="mono east" text-anchor="middle">b-0</text>
+      <rect x="432" y="414" width="98" height="30" rx="4" fill="#e9f5ed" stroke="none" />
+      <text x="481" y="435" class="mono east" text-anchor="middle">b-1</text>
+      <path d="M180 500V461" fill="none" stroke="#076451" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-east)" />
+      <path d="M180 480H428V461" fill="none" stroke="#076451" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-east)" />
+      <rect x="65" y="503" width="232" height="43" rx="5" fill="#ffffff" stroke="#adcec0" />
+      <text x="181" y="530" class="mono east" text-anchor="middle">Kafka · east-metrics</text>
+      <path d="M299 525H357" fill="none" stroke="#076451" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-east)" />
+      <rect x="362" y="503" width="180" height="43" rx="5" fill="#ffffff" stroke="#adcec0" />
+      <text x="452" y="530" class="body east" text-anchor="middle">east archiver</text>
+      <path d="M452 547V574" fill="none" stroke="#076451" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-east)" />
+    </g>
+    <g id="west-deployment" aria-label="west at ownership epoch 1">
+      <rect x="580" y="328" width="510" height="232" rx="9" fill="#eaf1fa" stroke="#b6cce2" />
+      <text x="596" y="360" class="scope west">west</text>
+      <text x="1073" y="358" class="caption west" text-anchor="end">OWNERSHIP EPOCH 1</text>
+      <rect x="596" y="375" width="231" height="83" rx="6" fill="#ffffff" stroke="#b6cce2" />
+      <text x="610" y="403" class="node west">Owner d</text>
+      <text x="813" y="401" class="small muted" text-anchor="end">P0 + P2</text>
+      <rect x="609" y="414" width="98" height="30" rx="4" fill="#eaf1fa" stroke="none" />
+      <text x="658" y="435" class="mono west" text-anchor="middle">d-0</text>
+      <rect x="715" y="414" width="98" height="30" rx="4" fill="#eaf1fa" stroke="none" />
+      <text x="764" y="435" class="mono west" text-anchor="middle">d-1</text>
+      <rect x="844" y="375" width="231" height="83" rx="6" fill="#ffffff" stroke="#b6cce2" />
+      <text x="858" y="403" class="node west">Owner c</text>
+      <text x="1061" y="401" class="small muted" text-anchor="end">P1 + P3</text>
+      <rect x="857" y="414" width="98" height="30" rx="4" fill="#eaf1fa" stroke="none" />
+      <text x="906" y="435" class="mono west" text-anchor="middle">c-0</text>
+      <rect x="963" y="414" width="98" height="30" rx="4" fill="#eaf1fa" stroke="none" />
+      <text x="1012" y="435" class="mono west" text-anchor="middle">c-1</text>
+      <path d="M711 500V461" fill="none" stroke="#275689" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-west)" />
+      <path d="M711 480H959V461" fill="none" stroke="#275689" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-west)" />
+      <rect x="596" y="503" width="232" height="43" rx="5" fill="#ffffff" stroke="#b6cce2" />
+      <text x="712" y="530" class="mono west" text-anchor="middle">Kafka · west-metrics</text>
+      <path d="M830 525H888" fill="none" stroke="#275689" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-west)" />
+      <rect x="893" y="503" width="180" height="43" rx="5" fill="#ffffff" stroke="#b6cce2" />
+      <text x="983" y="530" class="body west" text-anchor="middle">west archiver</text>
+      <path d="M983 547V574" fill="none" stroke="#275689" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-west)" />
+    </g>
+    <rect x="49" y="579" width="1041" height="38" rx="6" fill="#f3eff6" stroke="#d4c7dc" />
+    <text x="570" y="605" class="body purple" text-anchor="middle">PostgreSQL archive    ·    observations, partition cursors and recovery checkpoints</text>
+    <text x="51" y="642" class="body muted">Each replica follows its full Kafka topic and ranks its owner’s keys. Both warm replicas run on separate nodes.</text>
   </g>
-  <g id="replacement" aria-label="Ready replacement B1 recovers its certified view from the archive database">
-    <rect x="24" y="811" width="1112" height="272" rx="12" fill="#ffffff" stroke="#cadae0"/>
-    <text x="44" y="849" class="heading">How replacement B1 answers at E42</text>
-    <text x="1114" y="846" class="cap" fill="#096b59" text-anchor="end">EAST  /  SHARD B</text>
-    <text x="45" y="877" class="body">B1 is registered and ready. Its certified-view cache is cold. Pod 2 retries B1 with the original E42 request.</text>
-    <rect x="45" y="897" width="320" height="118" rx="7" fill="#f4f0f7" stroke="#cbbdd6"/>
-    <text x="59" y="924" class="label" fill="#644e7c">PostgreSQL checkpoint</text>
-    <text x="59" y="947" class="note" fill="#44606b">flow_rank_checkpoints</text>
-    <text x="59" y="976" class="vector">E41  [120, 240, 60, 80]</text>
-    <text x="59" y="999" class="note" fill="#44606b">Same 10:16 UTC publication end</text>
-    <rect x="415" y="897" width="322" height="118" rx="7" fill="#f4f0f7" stroke="#cbbdd6"/>
-    <text x="429" y="924" class="label" fill="#644e7c">Replay the archived delta</text>
-    <text x="429" y="947" class="note" fill="#44606b">flow_samples · cursor check</text>
-    <text x="429" y="976" class="vector">P1 offsets  [240, 248)</text>
-    <text x="429" y="999" class="note" fill="#44606b">Eight records below the pinned cut</text>
-    <rect x="788" y="897" width="327" height="118" rx="7" fill="#e6f3ed" stroke="#a9cdbf"/>
-    <text x="802" y="924" class="label" fill="#096b59">Publish the E42 view</text>
-    <text x="802" y="947" class="note" fill="#44606b">B1 · immutable millisecond index</text>
-    <text x="802" y="976" class="vector">E42  [120, 248, 60, 80]</text>
-    <text x="802" y="999" class="note" fill="#44606b">Rank events in [.250, .251) only</text>
-    <path class="line" d="M368 957H409" stroke="#526c76" marker-end="url(#arrow)"/>
-    <path class="line" d="M740 957H782" stroke="#526c76" marker-end="url(#arrow)"/>
-    <text x="45" y="1043" class="note" fill="#44606b">B1 verifies the checksum, shard layout, metric, coverage and all four offsets before reusing E41. Vectors list P0 through P3.</text>
-    <text x="45" y="1066" class="note" fill="#44606b">If the checkpoint cannot be used, B1 replays the archive to E42. A worker that cannot certify E42 returns an error.</text>
+  <g id="pinned-failover" aria-label="Pinned Top-2 and single-key reads before and after worker loss">
+    <rect x="26" y="674" width="1088" height="517" rx="12" fill="#ffffff" stroke="#cad8da" />
+    <text x="48" y="714" class="section">One millisecond through worker failover</text>
+    <rect x="49" y="735" width="1041" height="62" rx="7" fill="#203f48" stroke="none" />
+    <text x="66" y="760" class="caption soft">SIGNED HANDLE  H0</text>
+    <text x="66" y="783" class="mono white">[10:15:05.123, 10:15:05.124) UTC</text>
+    <text x="1080" y="760" class="caption soft" text-anchor="end">OWNERSHIP EPOCH 1 IN BOTH SCOPES</text>
+    <text x="1080" y="783" class="mono white" text-anchor="end">east E42  /  west W17</text>
+    <rect x="49" y="818" width="291" height="109" rx="7" fill="#f4f7f7" stroke="#cad8da" />
+    <rect x="386" y="818" width="365" height="109" rx="7" fill="#fff4e8" stroke="#e4c9af" />
+    <rect x="797" y="818" width="293" height="109" rx="7" fill="#f4f7f7" stroke="#cad8da" />
+    <text x="66" y="847" class="node">Query pod 1</text>
+    <text x="66" y="877" class="body">Routes H0 reads to east/b-0.</text>
+    <text x="66" y="902" class="small muted">The worker serves east E42.</text>
+    <path d="M342 872H381" fill="none" stroke="#45616a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)" />
+    <text x="403" y="847" class="node rust">East publishes a correction</text>
+    <text x="403" y="877" class="body">H1 reads east E43 and west W17.</text>
+    <text x="403" y="902" class="small muted">East pine rises to 103. Then b-0 fails.</text>
+    <path d="M753 872H792" fill="none" stroke="#45616a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow)" />
+    <text x="815" y="847" class="node">Query pod 2</text>
+    <text x="815" y="877" class="body">Routes H0 reads to east/b-1.</text>
+    <text x="815" y="902" class="small muted">The sibling still serves east E42.</text>
+    <text x="50" y="958" class="node">Group blue with H0 before and after worker loss</text>
+    <text x="61" y="989" class="caption muted">SCOPE  /  REVISION</text>
+    <text x="333" y="989" class="caption muted">GATEWAY TOP-2 MERGE</text>
+    <text x="757" y="989" class="caption muted">POINT LOOKUP  /  PINE</text>
+    <rect x="49" y="1000" width="1041" height="37" rx="4" fill="#e9f5ed" stroke="none" />
+    <text x="62" y="1025" class="mono east">east  /  E42</text>
+    <text x="333" y="1025" class="body bold east">iris 30, amber 19</text>
+    <text x="757" y="1025" class="mono east">P1 → east/b → 3</text>
+    <rect x="49" y="1040" width="1041" height="37" rx="4" fill="#eaf1fa" stroke="none" />
+    <text x="62" y="1065" class="mono west">west  /  W17</text>
+    <text x="333" y="1065" class="body bold west">amber 24, iris 21</text>
+    <text x="757" y="1065" class="mono west">P1 → west/c → 7</text>
+    <text x="51" y="1103" class="body">Top-K takes one board per owner in each scope. A point read visits only the key’s owner per scope.</text>
+    <path d="M49 1121H1090" fill="none" stroke="#cad8da" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+    <text x="51" y="1148" class="small bold purple">Cold certified view</text>
+    <text x="238" y="1148" class="small muted">Reuse a compatible PostgreSQL checkpoint and replay the archive delta to the pinned cut.</text>
+    <text x="238" y="1172" class="small muted">A replica can also reconstruct the requested revision from the retained archive.</text>
   </g>
-  <g id="point" aria-label="Same signed handle through pod 1 after a newer east publication">
-    <rect x="24" y="1101" width="1112" height="250" rx="12" fill="#ffffff" stroke="#cadae0"/>
-    <text x="44" y="1139" class="heading">Look up pine through query pod 1</text>
-    <text x="1114" y="1137" class="route" fill="#44606b" text-anchor="end">GET /v2/handles/point?handle=H&amp;key=pine</text>
-    <text x="45" y="1168" class="body">East has since published E43. Pod 1 verifies the same H and uses E42 and W17 for the same millisecond.</text>
-    <rect x="45" y="1188" width="181" height="45" rx="6" fill="#e6f3ed" stroke="#a9cdbf"/>
-    <text x="59" y="1217" class="label" fill="#096b59">east  /  E42</text>
-    <path class="line" d="M229 1211H318" stroke="#526c76" marker-end="url(#arrow)"/>
-    <rect x="325" y="1188" width="380" height="45" rx="6" fill="#f7f9fa" stroke="#cadae0"/>
-    <text x="342" y="1217" class="code">pine → P1 → shard B → B1</text>
-    <path class="line" d="M709 1211H772" stroke="#526c76" marker-end="url(#arrow)"/>
-    <rect x="779" y="1188" width="336" height="45" rx="6" fill="#e6f3ed" stroke="#a9cdbf"/>
-    <text x="796" y="1217" class="code" fill="#096b59">found=true   ·   score 3</text>
-    <rect x="45" y="1248" width="181" height="45" rx="6" fill="#eaf1fa" stroke="#b3c9e0"/>
-    <text x="59" y="1277" class="label" fill="#315987">west  /  W17</text>
-    <path class="line" d="M229 1271H318" stroke="#526c76" marker-end="url(#arrow)"/>
-    <rect x="325" y="1248" width="380" height="45" rx="6" fill="#f7f9fa" stroke="#cadae0"/>
-    <text x="342" y="1277" class="code">pine → P1 → shard C → C0</text>
-    <path class="line" d="M709 1271H772" stroke="#526c76" marker-end="url(#arrow)"/>
-    <rect x="779" y="1248" width="336" height="45" rx="6" fill="#eaf1fa" stroke="#b3c9e0"/>
-    <text x="796" y="1277" class="code" fill="#315987">found=true   ·   score 7</text>
-    <text x="45" y="1324" class="note" fill="#44606b">Both topics have four partitions. Pine hashes to P1 in each. Only its owner receives the point RPC, even below Top-2.</text>
-  </g>
-  <g id="fences" aria-label="Final validation and completeness for both response types">
-    <rect x="24" y="1369" width="704" height="211" rx="11" fill="#173c46" stroke="none"/>
-    <text x="45" y="1408" class="heading" fill="#ffffff">Before returning either response</text>
-    <text x="45" y="1443" class="body" fill="#ffffff">Each worker must echo the requested revision and interval.</text>
-    <text x="45" y="1473" class="body" fill="#ffffff">The gateway validates contributors’ leases before each scope merge.</text>
-    <text x="45" y="1503" class="body" fill="#ffffff">It then checks both epochs, memberships and expiry in the registry.</text>
-    <text x="45" y="1543" class="body" fill="#c8e7dc">complete=true requires a certified answer from both scopes.</text>
-  </g>
-  <g id="inside-replica" aria-label="Optional live ranking rings operate independently during certified recovery">
-    <rect x="746" y="1369" width="390" height="211" rx="11" fill="#ffffff" stroke="#cadae0"/>
-    <text x="767" y="1406" class="label">Inside a warm replica</text>
-    <use href="#rings" transform="translate(817 1483) scale(.64)"/>
-    <text x="817" y="1489" class="body" fill="#16363f" text-anchor="middle">4h</text>
-    <text x="891" y="1446" class="body">Optional live rings</text>
-    <text x="891" y="1472" class="note" fill="#44606b">5m × 48   ·   15m × 16</text>
-    <text x="891" y="1496" class="note" fill="#44606b">30m × 8   +   overflow</text>
-    <text x="767" y="1553" class="note" fill="#44606b">Live ingestion continues during certified recovery.</text>
-  </g>
+  <g id="east-cutover" aria-label="An east-only ownership change using a guarded offset barrier">
+    <rect x="26" y="1209" width="1088" height="471" rx="12" fill="#ffffff" stroke="#cad8da" />
+    <text x="48" y="1249" class="section">East moves P1 and P3 to a new owner</text>
+    <text x="48" y="1281" class="body muted">A new east ownership epoch changes the route for pine. West keeps its manifest and certificate.</text>
+    <rect x="49" y="1303" width="321" height="161" rx="7" fill="#f4f9f6" stroke="#adcec0" />
+    <rect x="409" y="1303" width="321" height="161" rx="7" fill="#f4f9f6" stroke="#adcec0" />
+    <rect x="769" y="1303" width="321" height="161" rx="7" fill="#f4f9f6" stroke="#adcec0" />
+    <text x="66" y="1330" class="caption east">HELM</text>
+    <text x="66" y="1361" class="node">Stage east epoch 2</text>
+    <text x="66" y="1394" class="body">Epoch 1 still serves through a, b.</text>
+    <text x="66" y="1421" class="body">Warm epoch 2 replicas for a, c</text>
+    <text x="66" y="1448" class="body">alongside the current workers.</text>
+    <text x="426" y="1330" class="caption east">POSTGRESQL</text>
+    <text x="426" y="1361" class="node">Activate epoch 1 → 2</text>
+    <text x="426" y="1394" class="body">Check the expected epoch and</text>
+    <text x="426" y="1421" class="body">that each owner covers the cut</text>
+    <text x="426" y="1448" class="body">on all four Kafka partitions.</text>
+    <text x="786" y="1330" class="caption east">HELM</text>
+    <text x="786" y="1361" class="node">Promote east epoch 2</text>
+    <text x="786" y="1394" class="body">Remove the epoch 1 worker sets.</text>
+    <text x="786" y="1421" class="body">P0, P2 stay with a.</text>
+    <text x="786" y="1448" class="body">P1, P3 now belong to east/c.</text>
+    <path d="M372 1384H404" fill="none" stroke="#076451" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-east)" />
+    <path d="M732 1384H764" fill="none" stroke="#076451" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-east)" />
+    <rect x="49" y="1485" width="1041" height="42" rx="5" fill="#eaf1fa" stroke="#b6cce2" />
+    <text x="64" y="1512" class="mono west">west  /  epoch 1</text>
+    <text x="310" y="1512" class="mono west">P0, P2 → d     ·     P1, P3 → c     ·     west keeps revision W17</text>
+    <text x="50" y="1560" class="node">Resolve a fresh two-scope handle H2</text>
+    <text x="50" y="1590" class="body">Publish the east epoch 2 certificate. H2 reads pine at 103 from east/c and at 7 from west/c (W17).</text>
+    <text x="50" y="1621" class="body muted">Adding east/c changes logical membership. Activating epoch 2 also fences the old east pin.</text>
+    <text x="50" y="1652" class="body muted">A complete two-scope response requires valid pins for both members.</text>
   </g>
 </svg>

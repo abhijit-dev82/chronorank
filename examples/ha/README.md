@@ -2,13 +2,13 @@
 
 Run two query pods and two independently warmed workers for each logical shard. Both query pods use the same writable PostgreSQL database for membership. A worker may renew its lease through either pod. Clients send the usual HTTP request to the query Service.
 
-![Two query pods share a signed two-scope handle. A replacement worker rebuilds east E42 from a PostgreSQL checkpoint. Top-2 merges by scope and the pine lookup uses east E42 and west W17.](../../docs/ha-query.svg)
+![Two query pods share the east and west registry. The original handle survives an east worker loss. East then moves P1 and P3 to owner c at epoch 2, and a fresh handle still reads west at epoch 1.](../../docs/ha-query.svg)
 
-[Open the millisecond query and recovery diagram](../../docs/ha-query.svg) · [Set up partition ownership](../../services/ownership/README.md) · [Issue certified v2 queries](../../docs/certified-queries.md) · [Follow a sample through the rings](../../docs/ring-ranking.svg)
+[Open the full-size HA diagram](../../docs/ha-query.svg) · [Follow both queries through failover and cutover](../../docs/architecture.md#managed-query-consistency)
 
 ## Deploy managed v2 with Helm
 
-The chart deploys the two-scope topology above, including the query pods, two replicas per logical owner and an archiver for each scope. Its walkthrough covers activating ownership, publishing a certified read and moving partitions across epochs. [Installation and cutover](../../charts/chronorank/README.md)
+The default chart runs two query pods, eight workers, and one archiver per scope. The failover test deletes the east/b replica that answered the original read. The other query pod uses the same handle to recover both Top-2 boards and the original `pine` scores from the surviving owners. It then tests an ownership change by moving east P1 and P3 from b to c. Fresh reads use east epoch 2 and west’s original epoch 1 revision. [Install the chart and run the cutover](../../charts/chronorank/README.md) · [Run the managed HA test](test-helm.sh)
 
 ## Legacy v1 Kubernetes example
 

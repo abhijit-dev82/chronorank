@@ -2,7 +2,7 @@
 
 Clients send HTTP requests to one query Service. Two gateway pods share the writable PostgreSQL registry. Each gateway gets replica addresses from that registry, sends gRPC queries directly to eligible pods, and merges one reply per owner for each scope. A single-key query goes to the key’s owner in each requested scope.
 
-The default release deploys two query pods, two archivers and eight ranking workers. Each logical owner gets a StatefulSet with two warm replicas. The example keeps four hours of history and publishes 5m, 15m, 30m, 1h and 4h boards. Query handles also support millisecond-aligned intervals. [Default values](values.yaml) · [Two-scope query and recovery diagram](../../docs/ha-query.svg)
+The default release deploys two query pods, two archivers and eight ranking workers. Each logical owner gets a StatefulSet with two warm replicas. The example keeps four hours of history and publishes 5m, 15m, 30m, 1h and 4h boards. Query handles also support millisecond-aligned intervals. [Default values](values.yaml) · [Helm deployment, pinned reads and east ownership cutover](../../docs/ha-query.svg)
 
 | Scope | Kafka topic | Owners of P0, P1, P2, P3 | Worker sets |
 | --- | --- | --- | --- |
