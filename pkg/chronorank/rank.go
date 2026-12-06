@@ -2,10 +2,20 @@ package chronorank
 
 import (
 	"cmp"
+	"encoding/json"
 	"slices"
 
+	"github.com/abhijit-dev82/chronorank/internal/metadata"
 	"github.com/abhijit-dev82/chronorank/internal/topk"
 )
+
+// Metadata is an immutable JSON object attached to a ranked key. Its zero
+// value denotes absence. Copies share the same immutable data.
+type Metadata = metadata.Object
+
+// ParseMetadata copies a JSON object into immutable storage. An empty input
+// denotes absence. Object key order and whitespace do not affect equality.
+func ParseMetadata(data []byte) (Metadata, error) { return metadata.Parse(data) }
 
 // Score is a numeric type supported by the ranking engine.
 type Score interface {
@@ -15,8 +25,18 @@ type Score interface {
 // RankEntry is one key and its aggregated score. Leaderboards order entries by
 // descending score, breaking ties by ascending key (Go string order).
 type RankEntry[T Score] struct {
-	Key   string
-	Score T
+	Key      string
+	Score    T
+	Metadata Metadata `json:"metadata,omitempty"`
+}
+
+// MarshalJSON preserves the original wire format when metadata is absent.
+func (e RankEntry[T]) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Key      string
+		Score    T
+		Metadata json.RawMessage `json:"metadata,omitempty"`
+	}{e.Key, e.Score, e.Metadata.Bytes()})
 }
 
 // Snapshot is an immutable ranked view. Copies share the same immutable data
@@ -49,6 +69,17 @@ func topK[T Score](scores map[string]T, k int) Snapshot[T] {
 	return Snapshot[T]{entries: topk.Select(scores, k, func(key string, value T) RankEntry[T] {
 		return RankEntry[T]{Key: key, Score: value}
 	}, ahead[T])}
+}
+
+// Attach metadata only to the final winners. It does not affect ordering.
+func topKWithMetadata[T Score](scores map[string]T, k int, lookup func(string) Metadata) Snapshot[T] {
+	s := topK(scores, k)
+	if lookup != nil {
+		for i := range s.entries {
+			s.entries[i].Metadata = lookup(s.entries[i].Key)
+		}
+	}
+	return s
 }
 
 // DistributedMerger combines sorted, key-disjoint shard leaderboards.

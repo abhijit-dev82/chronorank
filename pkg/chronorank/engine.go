@@ -25,7 +25,7 @@ func New[T Score](cfg Config) (*Engine[T], error) {
 		ManualFlush:        cfg.ManualFlush,
 		MaxEventsPerBucket: cfg.MaxEventsPerBucket,
 		Now:                cfg.Now,
-	}, topK[T])
+	}, topKWithMetadata[T])
 	if err != nil {
 		return nil, err
 	}
@@ -92,6 +92,6 @@ func (v View[T]) Rolling(end time.Time, width time.Duration) (Snapshot[T], error
 		return cached, err
 	}
 	scores := make(map[string]T)
-	v.core.Accumulate(end.Add(-width), end, scores)
-	return topK(scores, limit), nil
+	lookup := v.core.Accumulate(end.Add(-width), end, scores)
+	return topKWithMetadata(scores, limit, lookup), nil
 }

@@ -1,8 +1,10 @@
 package ring
 
 import (
+	"maps"
 	"time"
 
+	"github.com/abhijit-dev82/chronorank/internal/metadata"
 	"github.com/abhijit-dev82/chronorank/internal/score"
 )
 
@@ -70,8 +72,10 @@ func (v View[T, S]) PlanRolling(end time.Time, width time.Duration) (S, int, err
 	return empty, v.maxK, nil
 }
 
-// Accumulate folds the validated interval [start, end) into caller-owned scores.
-func (v View[T, S]) Accumulate(start, end time.Time, scores map[string]T) {
+// Accumulate folds the validated interval [start, end) into caller-owned
+// scores and returns metadata for keys contributing to this interval.
+func (v View[T, S]) Accumulate(start, end time.Time, scores map[string]T) func(string) metadata.Object {
+	var labels attributes
 	base := v.g.layout.levels[0]
 	basePeriod := time.Duration(base.seconds) * time.Second
 	for at := bucketStart(start, basePeriod); at.Before(end); at = at.Add(basePeriod) {
@@ -79,14 +83,19 @@ func (v View[T, S]) Accumulate(start, end time.Time, scores map[string]T) {
 		if b == nil {
 			continue
 		}
+		if labels == nil && len(b.metadata) > 0 {
+			labels = make(attributes)
+		}
 		if !at.Before(start) && !at.Add(basePeriod).After(end) {
 			for key, value := range b.scores {
 				score.Combine(scores, key, value, v.mode)
 			}
+			maps.Copy(labels, b.metadata)
 			continue
 		}
 		// A clipped edge needs event timestamps. At most two buckets take
 		// this path, and a range inside one bucket visits it just once.
-		b.events.accumulate(scores, v.mode, start.Sub(at), end.Sub(at))
+		b.events.accumulate(scores, v.mode, start.Sub(at), end.Sub(at), b.metadata, labels)
 	}
+	return labels.lookup()
 }

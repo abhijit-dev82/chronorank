@@ -18,12 +18,14 @@ type MinuteConfig struct {
 }
 
 // WindowEvent adds a contribution to one key in one independent leaderboard.
-// Group and Key are opaque strings; the empty string is valid for either.
+// Group and Key are opaque strings. Metadata is optional and must be the same
+// on all retained observations of a given (Group, Key), including late writes.
 type WindowEvent[T Score] struct {
-	At    time.Time
-	Group string
-	Key   string
-	Score T
+	At       time.Time
+	Group    string
+	Key      string
+	Score    T
+	Metadata Metadata
 }
 
 // MinuteView pins an immutable generation of completed-window rankings.
@@ -56,7 +58,7 @@ func NewMinuteRanker[T Score](cfg MinuteConfig) (*MinuteRanker[T], error) {
 	r := new(MinuteRanker[T])
 	err := r.store.Init(minute.Config{
 		Retention: cfg.Retention, Windows: cfg.Windows, MaxK: cfg.MaxK, Mode: score.Mode(cfg.Mode),
-	}, topK[T])
+	}, topKWithMetadata[T])
 	if err != nil {
 		return nil, err
 	}

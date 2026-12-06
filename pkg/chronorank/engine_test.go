@@ -94,13 +94,13 @@ func TestRingWrapAndLateBoundary(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			checkRank(t, day, RankEntry[int64]{"new", 7}, RankEntry[int64]{"old", 5})
+			checkRank(t, day, RankEntry[int64]{Key: "new", Score: 7}, RankEntry[int64]{Key: "old", Score: 5})
 			for _, period := range []time.Duration{15 * time.Minute, time.Hour, 6 * time.Hour, 24 * time.Hour} {
 				current, err := e.Aligned(now, period)
 				if err != nil {
 					t.Fatal(err)
 				}
-				checkRank(t, current, RankEntry[int64]{"at-end", 11}, RankEntry[int64]{"new", 7})
+				checkRank(t, current, RankEntry[int64]{Key: "at-end", Score: 11}, RankEntry[int64]{Key: "new", Score: 7})
 				if _, err := e.Aligned(cutoff, period); !errors.Is(err, ErrExpired) {
 					t.Errorf("%s partially expired aligned bucket: got %v", period, err)
 				}
@@ -113,7 +113,7 @@ func TestRingWrapAndLateBoundary(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			checkRank(t, day, RankEntry[int64]{"at-end", 11}, RankEntry[int64]{"new", 7}, RankEntry[int64]{"old", 3})
+			checkRank(t, day, RankEntry[int64]{Key: "at-end", Score: 11}, RankEntry[int64]{Key: "new", Score: 7}, RankEntry[int64]{Key: "old", Score: 3})
 		})
 	}
 }
@@ -147,7 +147,7 @@ func TestIdleEvictionAndSnapshotLifetime(t *testing.T) {
 	}
 	writeAll(t, e, Event[int64]{At: clock.now(), Key: "fresh", Score: 1})
 	mustFlush(t, e)
-	checkRank(t, held, RankEntry[int64]{"old", 8})
+	checkRank(t, held, RankEntry[int64]{Key: "old", Score: 8})
 	if !oldView.AsOf().Equal(now) {
 		t.Fatalf("held watermark = %v, want %v", oldView.AsOf(), now)
 	}
@@ -155,7 +155,7 @@ func TestIdleEvictionAndSnapshotLifetime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkRank(t, historical, RankEntry[int64]{"old", 8})
+	checkRank(t, historical, RankEntry[int64]{Key: "old", Score: 8})
 }
 
 // A pinned generation can share a partially filled page with a writer. Its
@@ -181,7 +181,7 @@ func TestRollingViewRetainsEventPrefix(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		checkRank(t, got, RankEntry[int64]{"k", tc.want})
+		checkRank(t, got, RankEntry[int64]{Key: "k", Score: tc.want})
 	}
 }
 
@@ -210,12 +210,12 @@ func TestRollingAlignedDayAtMidnight(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkRank(t, day, RankEntry[float64]{"yesterday", 1.25})
+	checkRank(t, day, RankEntry[float64]{Key: "yesterday", Score: 1.25})
 	day, err = reader.Rolling(now, Horizon)
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkRank(t, day, RankEntry[float64]{"yesterday", 1.25})
+	checkRank(t, day, RankEntry[float64]{Key: "yesterday", Score: 1.25})
 	if _, err := reader.Aligned(now.Add(1), Horizon); !errors.Is(err, ErrFuture) {
 		t.Fatalf("future bucket lookup = %v", err)
 	}
@@ -293,9 +293,9 @@ func TestConfiguredRingPeriods(t *testing.T) {
 		p    time.Duration
 		want []RankEntry[int64]
 	}{
-		{now, five, []RankEntry[int64]{{"a", 10}}},
-		{now, 15 * time.Minute, []RankEntry[int64]{{"a", 10}, {"b", 9}}},
-		{now.Add(-20 * time.Minute), 30 * time.Minute, []RankEntry[int64]{{"b", 7}}},
+		{now, five, []RankEntry[int64]{{Key: "a", Score: 10}}},
+		{now, 15 * time.Minute, []RankEntry[int64]{{Key: "a", Score: 10}, {Key: "b", Score: 9}}},
+		{now.Add(-20 * time.Minute), 30 * time.Minute, []RankEntry[int64]{{Key: "b", Score: 7}}},
 	} {
 		got, err := e.Aligned(tc.at, tc.p)
 		if err != nil {
@@ -310,7 +310,7 @@ func TestConfiguredRingPeriods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkRank(t, got, RankEntry[int64]{"b", 16}, RankEntry[int64]{"a", 14})
+	checkRank(t, got, RankEntry[int64]{Key: "b", Score: 16}, RankEntry[int64]{Key: "a", Score: 14})
 }
 
 func TestRejectInvalidRingPeriods(t *testing.T) {
@@ -349,12 +349,12 @@ func TestPreEpochPartialFiveMinutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkRank(t, s, RankEntry[float64]{"a", -2.5}, RankEntry[float64]{"b", -2.5})
+	checkRank(t, s, RankEntry[float64]{Key: "a", Score: -2.5}, RankEntry[float64]{Key: "b", Score: -2.5})
 	aligned, err := e.Aligned(end, 15*time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkRank(t, aligned, RankEntry[float64]{"after", 10}, RankEntry[float64]{"before", 9}, RankEntry[float64]{"a", -2.5})
+	checkRank(t, aligned, RankEntry[float64]{Key: "after", Score: 10}, RankEntry[float64]{Key: "before", Score: 9}, RankEntry[float64]{Key: "a", Score: -2.5})
 }
 
 func TestRollingIncludesUnrankedBucketCandidates(t *testing.T) {
@@ -370,12 +370,12 @@ func TestRollingIncludesUnrankedBucketCandidates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkRank(t, got, RankEntry[int64]{"steady", 24})
+	checkRank(t, got, RankEntry[int64]{Key: "steady", Score: 24})
 	bucket, err := e.Aligned(start, 15*time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkRank(t, bucket, RankEntry[int64]{"0", 7})
+	checkRank(t, bucket, RankEntry[int64]{Key: "0", Score: 7})
 }
 
 func TestPartialBatchAndBucketLimit(t *testing.T) {
@@ -396,7 +396,7 @@ func TestPartialBatchAndBucketLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkRank(t, s, RankEntry[int64]{"b", 5}, RankEntry[int64]{"a", 3})
+	checkRank(t, s, RankEntry[int64]{Key: "b", Score: 5}, RankEntry[int64]{Key: "a", Score: 3})
 }
 
 func TestValidationAndBackwardClock(t *testing.T) {
@@ -435,7 +435,7 @@ func TestValidationAndBackwardClock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkRank(t, current, RankEntry[float64]{"valid", 3})
+	checkRank(t, current, RankEntry[float64]{Key: "valid", Score: 3})
 }
 
 func TestTickerPublication(t *testing.T) {
@@ -452,7 +452,7 @@ func TestTickerPublication(t *testing.T) {
 			t.Fatal(err)
 		}
 		if s.Len() != 0 {
-			checkRank(t, s, RankEntry[int64]{"a", 1})
+			checkRank(t, s, RankEntry[int64]{Key: "a", Score: 1})
 			return
 		}
 		select {
@@ -550,8 +550,8 @@ func TestConcurrentReadersWritersAndClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkRank(t, s, RankEntry[int64]{"a", acknowledged.Load()})
-	checkRank(t, held, RankEntry[int64]{"a", 1})
+	checkRank(t, s, RankEntry[int64]{Key: "a", Score: acknowledged.Load()})
+	checkRank(t, held, RankEntry[int64]{Key: "a", Score: 1})
 }
 
 // Compare the optimized range planner with a linear scan and full sort.
@@ -605,7 +605,7 @@ func TestRollingAgainstEventLog(t *testing.T) {
 					}
 					want := make([]RankEntry[int64], 0, len(scores))
 					for key, score := range scores {
-						want = append(want, RankEntry[int64]{key, score})
+						want = append(want, RankEntry[int64]{Key: key, Score: score})
 					}
 					sort.Slice(want, func(i, j int) bool {
 						if want[i].Score != want[j].Score {

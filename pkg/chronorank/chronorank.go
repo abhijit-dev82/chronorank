@@ -8,6 +8,7 @@ package chronorank
 import (
 	"time"
 
+	"github.com/abhijit-dev82/chronorank/internal/metadata"
 	"github.com/abhijit-dev82/chronorank/internal/ring"
 	"github.com/abhijit-dev82/chronorank/internal/score"
 )
@@ -32,6 +33,8 @@ var (
 	ErrPeriod     = score.ErrPeriod
 	ErrScore      = score.ErrScore
 	ErrBucketFull = score.ErrBucketFull
+	// ErrMetadataConflict indicates different metadata on the same retained key.
+	ErrMetadataConflict = metadata.ErrConflict
 )
 
 // Config configures one engine. Its zero value selects Sum, K=100, a
@@ -61,9 +64,10 @@ type Config struct {
 
 // Event is one timestamped contribution. Keys compare by raw string bytes.
 type Event[T Score] struct {
-	At    time.Time
-	Key   string
-	Score T
+	At       time.Time
+	Key      string
+	Score    T
+	Metadata Metadata
 }
 
 // Writer acknowledges ingestion independently of publication. Flush waits for

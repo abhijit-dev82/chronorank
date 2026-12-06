@@ -39,9 +39,11 @@ func Example() {
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(lastFive.At(0))
-	fmt.Println(thisHour.At(0))
+	for _, view := range []chronorank.Snapshot[int64]{lastFive, thisHour} {
+		entry := view.At(0)
+		fmt.Println(entry.Key, entry.Score)
+	}
 	// Output:
-	// {blue 7}
-	// {red 12}
+	// blue 7
+	// red 12
 }

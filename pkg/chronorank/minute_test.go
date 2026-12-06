@@ -80,7 +80,7 @@ func TestMinuteBoundariesLateCorrectionsAndLifetime(t *testing.T) {
 	base := time.Unix(0, 0).UTC()
 	r := newTestMinutes[int64](t, MinuteConfig{Retention: 5 * m, Windows: []time.Duration{m, 5 * m}})
 	ev := func(at time.Time, group, key string, value int64) WindowEvent[int64] {
-		return WindowEvent[int64]{at, group, key, value}
+		return WindowEvent[int64]{At: at, Group: group, Key: key, Score: value}
 	}
 	minuteWrite(t, r,
 		ev(base.Add(-5*m), "", "edge", 1),
@@ -90,9 +90,9 @@ func TestMinuteBoundariesLateCorrectionsAndLifetime(t *testing.T) {
 		ev(base.Add(-1), "second", "a", -100),
 	)
 	old := minutePublish(t, r, base)
-	minuteExpect(t, old, "", m, RankEntry[int64]{"b", 0}, RankEntry[int64]{"a", -8})
-	minuteExpect(t, old, "", 5*m, RankEntry[int64]{"edge", 1}, RankEntry[int64]{"b", 0}, RankEntry[int64]{"a", -8})
-	minuteExpect(t, old, "second", m, RankEntry[int64]{"a", -100})
+	minuteExpect(t, old, "", m, RankEntry[int64]{Key: "b", Score: 0}, RankEntry[int64]{Key: "a", Score: -8})
+	minuteExpect(t, old, "", 5*m, RankEntry[int64]{Key: "edge", Score: 1}, RankEntry[int64]{Key: "b", Score: 0}, RankEntry[int64]{Key: "a", Score: -8})
+	minuteExpect(t, old, "second", m, RankEntry[int64]{Key: "a", Score: -100})
 	minuteExpect(t, old, "unknown", m)
 	// A late update targets the oldest admissible bucket. The rest of the
 	// batch and the currently published view must survive the rejection.
@@ -105,10 +105,10 @@ func TestMinuteBoundariesLateCorrectionsAndLifetime(t *testing.T) {
 		t.Fatalf("partial batch: %d %v", n, err)
 	}
 	again := minutePublish(t, r, base)
-	minuteExpect(t, again, "", 5*m, RankEntry[int64]{"edge", 2}, RankEntry[int64]{"b", 0}, RankEntry[int64]{"a", -8})
+	minuteExpect(t, again, "", 5*m, RankEntry[int64]{Key: "edge", Score: 2}, RankEntry[int64]{Key: "b", Score: 0}, RankEntry[int64]{Key: "a", Score: -8})
 	now := minutePublish(t, r, base.Add(m))
-	minuteExpect(t, now, "", m, RankEntry[int64]{"open", 100})
-	minuteExpect(t, now, "", 5*m, RankEntry[int64]{"open", 100}, RankEntry[int64]{"b", 0}, RankEntry[int64]{"a", -8})
+	minuteExpect(t, now, "", m, RankEntry[int64]{Key: "open", Score: 100})
+	minuteExpect(t, now, "", 5*m, RankEntry[int64]{Key: "open", Score: 100}, RankEntry[int64]{Key: "b", Score: 0}, RankEntry[int64]{Key: "a", Score: -8})
 	for _, inadmissible := range []time.Time{base, base.Add(m + time.Nanosecond)} {
 		if err := r.Publish(inadmissible); err == nil {
 			t.Fatal("accepted invalid end")
@@ -123,9 +123,9 @@ func TestMinuteBoundariesLateCorrectionsAndLifetime(t *testing.T) {
 		t.Fatalf("publish behind accepted head: %v", err)
 	}
 	future := minutePublish(t, r, jump.Add(m))
-	minuteExpect(t, future, "", 5*m, RankEntry[int64]{"new", 7})
+	minuteExpect(t, future, "", 5*m, RankEntry[int64]{Key: "new", Score: 7})
 	minuteExpect(t, future, "second", m)
-	minuteExpect(t, old, "", 5*m, RankEntry[int64]{"edge", 1}, RankEntry[int64]{"b", 0}, RankEntry[int64]{"a", -8})
+	minuteExpect(t, old, "", 5*m, RankEntry[int64]{Key: "edge", Score: 1}, RankEntry[int64]{Key: "b", Score: 0}, RankEntry[int64]{Key: "a", Score: -8})
 }
 
 func TestMinuteFloatingSumAndNegativeMax(t *testing.T) {
@@ -134,11 +134,11 @@ func TestMinuteFloatingSumAndNegativeMax(t *testing.T) {
 	cfg := MinuteConfig{Retention: 2 * m, Windows: []time.Duration{2 * m}}
 	type temperature float64
 	r := newTestMinutes[temperature](t, cfg)
-	minuteWrite(t, r, WindowEvent[temperature]{base, "", "x", 1e25}, WindowEvent[temperature]{base.Add(m), "", "x", 1})
+	minuteWrite(t, r, WindowEvent[temperature]{At: base, Group: "", Key: "x", Score: 1e25}, WindowEvent[temperature]{At: base.Add(m), Group: "", Key: "x", Score: 1})
 	minutePublish(t, r, base.Add(2*m))
 	// Subtracting the outgoing 1e25 from a rolling float would lose this 1.
-	minuteExpect(t, minutePublish(t, r, base.Add(3*m)), "", 2*m, RankEntry[temperature]{"x", 1})
-	n, err := r.WriteBatch([]WindowEvent[temperature]{{base.Add(12 * m), "", "bad", temperature(math.Inf(1))}})
+	minuteExpect(t, minutePublish(t, r, base.Add(3*m)), "", 2*m, RankEntry[temperature]{Key: "x", Score: 1})
+	n, err := r.WriteBatch([]WindowEvent[temperature]{{At: base.Add(12 * m), Group: "", Key: "bad", Score: temperature(math.Inf(1))}})
 	if n != 0 || !errors.Is(err, ErrScore) {
 		t.Fatalf("bad score: %d %v", n, err)
 	}
@@ -147,11 +147,11 @@ func TestMinuteFloatingSumAndNegativeMax(t *testing.T) {
 	}
 	cfg.Mode = Max
 	mx := newTestMinutes[int64](t, cfg)
-	minuteWrite(t, mx, WindowEvent[int64]{base, "", "one", -15}, WindowEvent[int64]{base.Add(m), "", "one", -20})
-	minuteExpect(t, minutePublish(t, mx, base.Add(2*m)), "", 2*m, RankEntry[int64]{"one", -15})
-	minuteExpect(t, minutePublish(t, mx, base.Add(3*m)), "", 2*m, RankEntry[int64]{"one", -20})
-	minuteWrite(t, mx, WindowEvent[int64]{base.Add(2 * m), "", "one", -8})
-	minuteExpect(t, minutePublish(t, mx, base.Add(3*m)), "", 2*m, RankEntry[int64]{"one", -8})
+	minuteWrite(t, mx, WindowEvent[int64]{At: base, Group: "", Key: "one", Score: -15}, WindowEvent[int64]{At: base.Add(m), Group: "", Key: "one", Score: -20})
+	minuteExpect(t, minutePublish(t, mx, base.Add(2*m)), "", 2*m, RankEntry[int64]{Key: "one", Score: -15})
+	minuteExpect(t, minutePublish(t, mx, base.Add(3*m)), "", 2*m, RankEntry[int64]{Key: "one", Score: -20})
+	minuteWrite(t, mx, WindowEvent[int64]{At: base.Add(2 * m), Group: "", Key: "one", Score: -8})
+	minuteExpect(t, minutePublish(t, mx, base.Add(3*m)), "", 2*m, RankEntry[int64]{Key: "one", Score: -8})
 }
 
 func TestMinuteAgainstEventLog(t *testing.T) {
@@ -189,7 +189,7 @@ func TestMinuteAgainstEventLog(t *testing.T) {
 				}
 				entries := make([]RankEntry[score], 0, len(sums))
 				for k, v := range sums {
-					entries = append(entries, RankEntry[score]{k, v})
+					entries = append(entries, RankEntry[score]{Key: k, Score: v})
 				}
 				slices.SortFunc(entries, func(a, b RankEntry[score]) int {
 					if a.Score > b.Score || a.Score == b.Score && a.Key < b.Key {
@@ -210,7 +210,7 @@ func TestMinuteConcurrentPublication(t *testing.T) {
 	r := newTestMinutes[int64](t, MinuteConfig{})
 	end := time.Unix(0, 0).UTC()
 	minutePublish(t, r, end)
-	event := WindowEvent[int64]{end.Add(-1), "tenant", "flow", 1}
+	event := WindowEvent[int64]{At: end.Add(-1), Group: "tenant", Key: "flow", Score: 1}
 	var wg sync.WaitGroup
 	for i := 0; i < 6; i++ {
 		wg.Add(1)
@@ -238,7 +238,7 @@ func TestMinuteConcurrentPublication(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	minuteExpect(t, r.View(), "tenant", 5*time.Minute, RankEntry[int64]{"flow", 450})
+	minuteExpect(t, r.View(), "tenant", 5*time.Minute, RankEntry[int64]{Key: "flow", Score: 450})
 }
 
 // An already-populated open minute needs no new storage for repeated keys.

@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/abhijit-dev82/chronorank/internal/metadata"
 	"github.com/abhijit-dev82/chronorank/internal/score"
 )
 
@@ -28,24 +29,26 @@ type Config struct {
 // writer without copying the slice or allocating storage for converted events.
 type eventInput[T score.Score] interface {
 	~struct {
-		At    time.Time
-		Key   string
-		Score T
+		At       time.Time
+		Key      string
+		Score    T
+		Metadata metadata.Object
 	}
 }
 
 // Go 1.22 requires a concrete struct type for field selection on an event.
 type eventFields[T score.Score] struct {
-	At    time.Time
-	Key   string
-	Score T
+	At       time.Time
+	Key      string
+	Score    T
+	Metadata metadata.Object
 }
 
 // Engine owns the writer, publisher and current generation. Initialize it once
 // before use, and close it after the last write. An Engine must never be copied.
 type Engine[T score.Score, E eventInput[T], S any] struct {
 	cfg      Config
-	topK     func(map[string]T, int) S
+	topK     func(map[string]T, int, func(string) metadata.Object) S
 	current  atomic.Pointer[generation[T, S]]
 	requests chan request[E]
 	done     chan struct{}
@@ -79,7 +82,7 @@ type publication[T score.Score, S any] struct {
 }
 
 // Init starts one writer and one ordered snapshot publisher on a fresh Engine.
-func (e *Engine[T, E, S]) Init(cfg Config, topK func(map[string]T, int) S) error {
+func (e *Engine[T, E, S]) Init(cfg Config, topK func(map[string]T, int, func(string) metadata.Object) S) error {
 	if cfg.Retention == 0 {
 		cfg.Retention = Horizon
 	}
@@ -241,5 +244,5 @@ func (e *Engine[T, E, S]) apply(slots *state[T, S], now time.Time, input E) erro
 	case math.IsNaN(float64(event.Score)) || math.IsInf(float64(event.Score), 0):
 		return score.ErrScore
 	}
-	return slots.add(at, event.Key, event.Score, e.cfg.Mode, e.cfg.MaxEventsPerBucket, now)
+	return slots.add(at, event.Key, event.Score, event.Metadata, e.cfg.Mode, e.cfg.MaxEventsPerBucket, now)
 }

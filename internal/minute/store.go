@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/abhijit-dev82/chronorank/internal/metadata"
 	"github.com/abhijit-dev82/chronorank/internal/score"
 )
 
@@ -22,10 +23,11 @@ type Config struct {
 }
 
 type event[T score.Score] struct {
-	At    time.Time
-	Group string
-	Key   string
-	Score T
+	At       time.Time
+	Group    string
+	Key      string
+	Score    T
+	Metadata metadata.Object
 }
 
 // A bucket has one aggregate per observed group and key. The writer
@@ -36,7 +38,7 @@ type bucket[T score.Score] map[string]map[string]T
 // Init on a new Store before use. An initialized Store must never be copied.
 type Store[T score.Score, S any] struct {
 	mu          sync.Mutex
-	rank        func(map[string]T, int) S
+	rank        func(map[string]T, int, func(string) metadata.Object) S
 	current     atomic.Pointer[generation[S]]
 	retention   int64 // minutes
 	maxK        int
@@ -45,13 +47,14 @@ type Store[T score.Score, S any] struct {
 	head        int64 // newest open minute, also the end of current running totals
 	started     bool
 	buckets     map[int64]bucket[T]
+	attributes  map[string]map[string]keyMetadata // only groups that use metadata
 	windows     []window[T, S]
 	changed     bool
 }
 
 // Init configures a new Store. rank materializes an immutable snapshot from
 // the scores without retaining mutable table storage.
-func (r *Store[T, S]) Init(cfg Config, rank func(map[string]T, int) S) error {
+func (r *Store[T, S]) Init(cfg Config, rank func(map[string]T, int, func(string) metadata.Object) S) error {
 	if cfg.Retention == 0 {
 		cfg.Retention = 4 * time.Hour
 	}
@@ -105,10 +108,11 @@ func eventMinute(at time.Time) int64 {
 // WriteBatch accepts the facade's event slice directly. Structural conversion
 // reads each value without allocating a second slice or exposing private state.
 func WriteBatch[T score.Score, S any, E ~struct {
-	At    time.Time
-	Group string
-	Key   string
-	Score T
+	At       time.Time
+	Group    string
+	Key      string
+	Score    T
+	Metadata metadata.Object
 }](r *Store[T, S], events []E) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -120,6 +124,11 @@ func WriteBatch[T score.Score, S any, E ~struct {
 		}
 		if math.IsNaN(float64(e.Score)) || math.IsInf(float64(e.Score), 0) {
 			return i, score.ErrScore
+		}
+		if r.attributes != nil || e.Metadata != (metadata.Object{}) {
+			if err := r.trackMetadata(e.Group, e.Key, e.Metadata, minute); err != nil {
+				return i, err
+			}
 		}
 		r.advance(minute)
 		b := r.buckets[minute]
@@ -201,7 +210,12 @@ func (r *Store[T, S]) advance(next int64) {
 			}
 		}
 	}
-	r.visit(r.head-r.retention, next-r.retention, func(m int64, _ bucket[T]) { delete(r.buckets, m) })
+	r.visit(r.head-r.retention, next-r.retention, func(m int64, b bucket[T]) {
+		if r.attributes != nil {
+			r.expireMetadata(m, b)
+		}
+		delete(r.buckets, m)
+	})
 	r.head = next
 	r.changed = true
 }

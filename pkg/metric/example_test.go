@@ -42,9 +42,10 @@ func ExampleNewJSONInt64() {
 		if err != nil {
 			panic(err)
 		}
-		fmt.Println(field, board.At(0))
+		entry := board.At(0)
+		fmt.Println(field, entry.Key, entry.Score)
 	}
 	// Output:
-	// traffic.bytes {upload 1000}
-	// traffic.packets {health-check 8}
+	// traffic.bytes upload 1000
+	// traffic.packets health-check 8
 }

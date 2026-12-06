@@ -46,11 +46,11 @@ func TestSnapshotOwnsItsContents(t *testing.T) {
 }
 
 func TestMergeTopK(t *testing.T) {
-	a := []RankEntry[int64]{{"a", 7}, {"q", 4}, {"z", -1}}
-	b := []RankEntry[int64]{{"b", 7}, {"c", 5}}
-	c := []RankEntry[int64]{{"w", 8}, {"d", -1}}
+	a := []RankEntry[int64]{{Key: "a", Score: 7}, {Key: "q", Score: 4}, {Key: "z", Score: -1}}
+	b := []RankEntry[int64]{{Key: "b", Score: 7}, {Key: "c", Score: 5}}
+	c := []RankEntry[int64]{{Key: "w", Score: 8}, {Key: "d", Score: -1}}
 	shards := [][]RankEntry[int64]{nil, a, b, nil, c}
-	expected := []RankEntry[int64]{{"w", 8}, {"a", 7}, {"b", 7}, {"c", 5}, {"q", 4}, {"d", -1}, {"z", -1}}
+	expected := []RankEntry[int64]{{Key: "w", Score: 8}, {Key: "a", Score: 7}, {Key: "b", Score: 7}, {Key: "c", Score: 5}, {Key: "q", Score: 4}, {Key: "d", Score: -1}, {Key: "z", Score: -1}}
 	var merger DistributedMerger[int64] = HeapMerger[int64]{}
 	for _, k := range []int{-1, 0, 1, 2, 5, 7, math.MaxInt} {
 		got := merger.MergeTopK(shards, k)
@@ -75,8 +75,8 @@ func TestMergeAndTopKFloatOrder(t *testing.T) {
 	scores := map[string]float64{"a": nan, "b": math.Inf(-1), "c": -8, "d": nan, "e": math.Inf(1)}
 	want := []string{"e", "c", "b", "a", "d"}
 	shards := [][]RankEntry[float64]{
-		{{"c", -8}, {"a", nan}},
-		{{"e", math.Inf(1)}, {"b", math.Inf(-1)}, {"d", nan}},
+		{{Key: "c", Score: -8}, {Key: "a", Score: nan}},
+		{{Key: "e", Score: math.Inf(1)}, {Key: "b", Score: math.Inf(-1)}, {Key: "d", Score: nan}},
 	}
 	for _, entries := range [][]RankEntry[float64]{topK(scores, 10).Entries(), MergeTopK(shards, 10)} {
 		var keys []string

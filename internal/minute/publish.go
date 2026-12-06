@@ -73,7 +73,7 @@ func (r *Store[T, S]) Publish(end time.Time) error {
 			groups := make(map[string]S, len(w.groups))
 			for name, g := range w.groups {
 				if g.dirty {
-					g.top = r.rank(g.scores, r.maxK)
+					g.top = r.snapshot(name, g.scores)
 					g.dirty = false
 				}
 				groups[name] = g.top
@@ -117,7 +117,7 @@ func (r *Store[T, S]) aggregateBoards() map[time.Duration]map[string]S {
 		}
 		groups := make(map[string]S, len(totals))
 		for name, scores := range totals {
-			groups[name] = r.rank(scores, r.maxK)
+			groups[name] = r.snapshot(name, scores)
 		}
 		boards[w.width] = groups
 	}

@@ -37,12 +37,13 @@ func ExampleMinuteRanker() {
 			if err != nil {
 				panic(err)
 			}
-			fmt.Println(group, width, board.At(0))
+			entry := board.At(0)
+			fmt.Println(group, width, entry.Key, entry.Score)
 		}
 	}
 	// Output:
-	// east 5m0s {beta 7}
-	// east 15m0s {alpha 12}
-	// west 5m0s {alpha 3}
-	// west 15m0s {alpha 3}
+	// east 5m0s beta 7
+	// east 15m0s alpha 12
+	// west 5m0s alpha 3
+	// west 15m0s alpha 3
 }

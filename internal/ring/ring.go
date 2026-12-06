@@ -6,6 +6,7 @@ import (
 	"maps"
 	"time"
 
+	"github.com/abhijit-dev82/chronorank/internal/metadata"
 	"github.com/abhijit-dev82/chronorank/internal/score"
 )
 
@@ -111,13 +112,18 @@ func (l eventLog[T]) prefix() eventLog[T] {
 	return l
 }
 
-func (l *eventLog[T]) accumulate(scores map[string]T, mode score.Mode, from, until time.Duration) {
+func (l *eventLog[T]) accumulate(scores map[string]T, mode score.Mode, from, until time.Duration, labels, result attributes) {
 	remaining := l.count
 	for _, page := range l.pages {
 		n := min(remaining, eventsPerPage)
 		for _, event := range page[:n] {
 			if event.offset >= from && event.offset < until {
 				score.Combine(scores, event.key, event.score, mode)
+				if labels != nil {
+					if value, ok := labels[event.key]; ok {
+						result[event.key] = value
+					}
+				}
 			}
 		}
 		remaining -= n
@@ -128,20 +134,36 @@ func (l *eventLog[T]) accumulate(scores map[string]T, mode score.Mode, from, unt
 // vacant, so epoch zero is a valid window start. A clean bucket holds its most
 // recently detached view, which can be reused across publication generations.
 type state[T score.Score, S any] struct {
-	layout  *ringLayout
-	buckets []writeBucket[T, S]
+	layout     *ringLayout
+	buckets    []writeBucket[T, S]
+	identities map[string]keyIdentity
 }
 
 type writeBucket[T score.Score, S any] struct {
 	windowStart int64
 	scores      map[string]T
 	events      eventLog[T] // base resolution only
+	metadata    attributes
 	view        *bucketView[T, S]
 	dirty       bool
 }
 
-func (b *writeBucket[T, S]) clear() {
+func (s *state[T, S]) clear(b *writeBucket[T, S]) {
+	// The base bucket holding a key's newest observation owns its identity.
+	// A late write in an older bucket must not move that ownership backward.
+	if s.identities != nil && b.events.count > 0 {
+		for key := range b.scores {
+			record, ok := s.identities[key]
+			if ok && floorSecond(record.latest.Unix(), s.layout.levels[0].seconds) == b.windowStart {
+				delete(s.identities, key)
+			}
+		}
+		if len(s.identities) == 0 {
+			s.identities = nil
+		}
+	}
 	clear(b.scores)
+	b.metadata = nil
 	// Readers can hold an earlier immutable prefix. Never clear or reuse an
 	// expired bucket's pages, even after dropping our view reference.
 	b.events = eventLog[T]{}
@@ -171,7 +193,7 @@ func (s *state[T, S]) claim(r ringLevel, start, cutoff int64) *writeBucket[T, S]
 				}
 			}
 		}
-		b.clear()
+		s.clear(b)
 	}
 	b.windowStart = start
 	if b.scores == nil {
@@ -180,24 +202,26 @@ func (s *state[T, S]) claim(r ringLevel, start, cutoff int64) *writeBucket[T, S]
 	return b
 }
 
-func (s *state[T, S]) add(at time.Time, key string, value T, mode score.Mode, limit int, now time.Time) error {
+func (s *state[T, S]) add(at time.Time, key string, value T, attrs metadata.Object, mode score.Mode, limit int, now time.Time) error {
 	second := at.Unix()
-	cutoff := now.Add(-s.layout.retention).Unix()
+	cutoff := now.Add(-s.layout.retention)
 	base := s.layout.levels[0]
-	b := s.claim(base, floorSecond(second, base.seconds), cutoff)
+	b := s.claim(base, floorSecond(second, base.seconds), cutoff.Unix())
 	// Check admission before updating any aggregate. The cap covers all raw
 	// events in this bucket, including the retained fringe at rollover.
 	if limit > 0 && b.events.count >= limit {
 		return score.ErrBucketFull
 	}
+	attrs, err := s.acceptMetadata(at, cutoff, key, attrs)
+	if err != nil {
+		return err
+	}
 	offset := time.Duration(second-b.windowStart)*time.Second + time.Duration(at.Nanosecond())
 	b.events.append(offset, key, value)
-	score.Combine(b.scores, key, value, mode)
-	b.dirty = true
+	b.combine(key, value, attrs, mode)
 	for _, r := range s.layout.levels[1:] {
-		b = s.claim(r, floorSecond(second, r.seconds), cutoff)
-		score.Combine(b.scores, key, value, mode)
-		b.dirty = true
+		b = s.claim(r, floorSecond(second, r.seconds), cutoff.Unix())
+		b.combine(key, value, attrs, mode)
 	}
 	return nil
 }
@@ -216,6 +240,7 @@ type bucketView[T score.Score, S any] struct {
 	top         S
 	scores      map[string]T
 	events      eventLog[T]
+	metadata    attributes
 }
 
 func (g *generation[T, S]) lookup(r ringLevel, at time.Time) *bucketView[T, S] {
@@ -243,7 +268,7 @@ func (s *state[T, S]) freeze(now time.Time) *generation[T, S] {
 				continue
 			}
 			if b.windowStart < oldest {
-				b.clear()
+				s.clear(b)
 				continue
 			}
 			if b.dirty {
@@ -251,6 +276,7 @@ func (s *state[T, S]) freeze(now time.Time) *generation[T, S] {
 					windowStart: b.windowStart,
 					scores:      maps.Clone(b.scores),
 					events:      b.events.prefix(),
+					metadata:    maps.Clone(b.metadata),
 				}
 				g.pending = append(g.pending, b.view)
 				b.dirty = false
@@ -264,11 +290,12 @@ func (s *state[T, S]) freeze(now time.Time) *generation[T, S] {
 // rank runs on the single publisher, once per generation in freeze order.
 // Only base views need complete score tables after ranking, for exact rolling
 // queries. Every nonempty base view has a nonempty event log.
-func (g *generation[T, S]) rank(maxK int, topK func(map[string]T, int) S) {
+func (g *generation[T, S]) rank(maxK int, topK func(map[string]T, int, func(string) metadata.Object) S) {
 	for _, b := range g.pending {
-		b.top = topK(b.scores, maxK)
+		b.top = topK(b.scores, maxK, b.metadata.lookup())
 		if b.events.count == 0 {
 			b.scores = nil
+			b.metadata = nil
 		}
 	}
 	g.pending = nil
