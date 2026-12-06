@@ -1,6 +1,6 @@
 # Minute ranking benchmarks
 
-On an Apple M4 Pro with Go 1.24.4 (darwin/arm64), reading a published Top-100 for a 5-minute or 15-minute window took **about 38 ns with zero allocations**, including visiting all 100 entries. In a separate four-hour, 1,000-tenant experiment using the public `MinuteRanker[int64]` API, peak process RSS was **119 MiB** for recurring keys and **321 MiB** for short-lived keys. The profiles below describe the input, read boundary and cost of producing the boards.
+With 960,000 distinct tenant-flow pairs over four hours, attaching 94 bytes of fixed JSON metadata per flow raised the minute ranker’s live heap from **171 to 353 MiB**. A published 15-minute board took about **112 ns** to look up and traverse in either case. Producing its 60-row JSON response took **21 µs** without metadata and **66 µs** with metadata. [Four-hour workload and results](#four-hours-and-1000-tenants)
 
 ## High-cardinality 5-minute and 15-minute reads
 
@@ -15,29 +15,53 @@ Each result is the median of three 300 ms benchmark means. Each iteration loads 
 
 ## Four hours and 1,000 tenants
 
-The load generator submitted **407,812 samples per 15 minutes across all tenants**, distributed evenly in event time and round-robin across tenants. Four hours represent 6,524,992 contributions. The ranker retains minute totals. Every minute it published 5m, 15m, 1h and 4h boards for all tenants, each capped at 100 entries. The key was a 16-byte binary string representing a directional IPv4 five-tuple. Each normalized contribution was an `int64` estimated byte count. [Capacity probe](../cmd/benchmarks/minute/main.go)
+The probe sends **407,812 sFlow-like samples per 15 minutes across 1,000 tenants**, round-robin, for **6,524,992 samples per four hours**. Each contribution has an estimated byte count and a 16-byte directional IPv4 flow key. A single `MinuteRanker[int64]` publishes 5m, 15m, 1h and 4h SUM boards for each tenant every UTC minute, capped at 100 winners. The probe measures per-tenant boards in one process. An all-tenant board, additional replicas, network calls and ingestion services are outside these measurements. [Probe source](../cmd/benchmarks/minute/main.go)
 
-| Four-hour profile | Recurring keys | Short-lived keys |
-| --- | ---: | ---: |
-| Key distribution per tenant | Same 4 flows throughout | 4 new flows each minute |
-| Total distinct tenant-flow pairs in 4h | 4,000 | 960,000 |
-| Heap after GC | 76 MiB | 168 MiB |
-| Peak process RSS through publication | 119 MiB | 321 MiB |
-| WriteBatch wall time / simulated minute | 1.21 ms | 1.12 ms |
-| WriteBatch process CPU / simulated minute | 1.18 ms | 1.12 ms |
-| Publish wall time / simulated minute | 2.30 ms | 50.94 ms |
-| Publish process CPU / simulated minute | 2.27 ms | 52.01 ms |
-| 5m lookup and traversal | 11.9 ns (4 rows) | 22.1 ns (20 rows) |
-| 15m lookup and traversal | 11.6 ns (4 rows) | 53.9 ns (60 rows) |
+The recurring workload reuses four keys per tenant throughout the run. The short-lived workload introduces four new keys per tenant per minute. In each metadata run, **every sample** supplies a fixed, flow-specific object like `{"dst_port":443,"exporter":"leaf-0042","ingress":"if-0007","region":"dc-02","transport":"tcp"}`. Each object occupies 94 encoded bytes. The generator parses it once per distinct flow and reuses the immutable value.
 
-Each column is one fresh process with `GOMAXPROCS=2` and a 1 GiB Go soft memory limit. Each process filled 240 minutes, then measured the following 30 minutes of writes and publications. CPU is user plus system time across the process; timed application work excludes fixture generation and includes GC that happened during those calls. Peak RSS includes warm-up. Post-load read means include 200,000 sequential lookups per width across all tenants. The probe validated final scores and tie order in every window for three tenants against independent event regeneration and full sorting.
+### Memory and publication
 
-These are ranker measurements on ordered synthetic data. A deployment also pays for key decoding, replay I/O, concurrent clients and late corrections. An uneven distribution or more than four new flows per tenant per minute changes memory and publication cost. Test with per-tenant flow churn from the intended feed before setting a production memory limit or a tail-latency target.
+| Four-hour profile | Distinct tenant-flow pairs | Metadata per flow | Live heap after GC | Peak process RSS | WriteBatch / simulated minute | Publish / simulated minute |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Recurring | 4,000 | None | 74.72 MiB | 131.44 MiB | 1.10 ms | 2.17 ms |
+| Recurring | 4,000 | 94 B | 75.52 MiB | 131.47 MiB | 1.77 ms | 2.55 ms |
+| Short-lived | 960,000 | None | 170.82 MiB | 370.28 MiB | 1.11 ms | 88.29 ms |
+| Short-lived | 960,000 | 94 B | 352.63 MiB | 705.88 MiB | 2.58 ms | 107.47 ms |
+
+In the short-lived workload, metadata added **181.81 MiB of live heap**, about **199 bytes per retained flow** including indexing and allocator overhead. In the recurring workload it added **0.80 MiB**. Peak RSS varied more across processes. For short-lived flows it ranged from 326.52–371.33 MiB without metadata and 684.83–706.41 MiB with metadata.
+
+### Query latency
+
+| Profile | Window | Winners per tenant | Published read, no metadata | Published read, metadata | JSON response, no metadata | JSON response, metadata | Response bytes, no metadata → metadata |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Recurring | 5m | 4 | 19.85 ns | 19.38 ns | 1.53 µs | 4.05 µs | 309 → 733 |
+| Recurring | 15m | 4 | 20.10 ns | 20.02 ns | 1.51 µs | 4.08 µs | 309 → 733 |
+| Short-lived | 5m | 20 | 53.00 ns | 52.50 ns | 6.74 µs | 20.23 µs | 1,249 → 3,369 |
+| Short-lived | 15m | 60 | 112.01 ns | 112.15 ns | 21.05 µs | 65.63 µs | 3,609 → 9,969 |
+
+A **published read** loads the current view, looks up one tenant and window, and visits each winner’s key and score. All entries already carry their immutable metadata. A **JSON response** also copies the entries, renders the binary keys as hex, and encodes the worker board with its metric ID, UTC publication time and each winner’s metadata. Payload copying and serialization account for the larger difference in this second measurement. These are single-reader means over repeated requests to published boards. End-to-end HTTP/gRPC latency and tail percentiles require a service-level load test.
+
+### Measurement conditions
+
+Runs used an Apple M4 Pro, Go 1.24.4 on darwin/arm64, `GOMAXPROCS=2`, `GOGC=100`, and a 1 GiB Go soft memory limit. Each fresh process filled 240 simulated minutes, then ingested and published 30 more minutes (815,624 samples) to exercise eviction. Peak RSS covers ingestion and publication, including fixture generation. Post-GC heap is sampled after releasing the input batch and its flow references. The write and publish timings exclude fixture generation.
+
+Each table entry is the median across **three fresh processes per configuration**, run serially with the order reversed on the second repetition. Each process timed two million published reads and 10,000 JSON responses per window across all tenants. An independent full sort checked scores, tie order and metadata for three tenants at every configured width. All 12 runs passed, and the score checksums matched across each metadata pair. [Individual measurements](benchmark-metadata-4h.csv)
 
 ## Reproduce
 
+Build the probe once, then run each of the four configurations as a separate process. For three replicates, repeat the four commands, reversing the order on the second pass.
+
+```sh
+go build -o /tmp/chronorank-minute ./cmd/benchmarks/minute
+export TZ=UTC GOGC=100 GOMEMLIMIT=1GiB
+/tmp/chronorank-minute
+/tmp/chronorank-minute -metadata
+/tmp/chronorank-minute -churn
+/tmp/chronorank-minute -churn -metadata
+```
+
+The separate single-group Top-100 microbenchmark runs with the following command.
+
 ```sh
 go test -run '^$' -bench '^BenchmarkMinuteHotWindows$' -benchmem -benchtime=300ms -count=3 ./pkg/chronorank
-GOMEMLIMIT=1GiB go run ./cmd/benchmarks/minute
-GOMEMLIMIT=1GiB go run ./cmd/benchmarks/minute -churn
 ```

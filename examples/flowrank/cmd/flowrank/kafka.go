@@ -144,5 +144,8 @@ func decodeSample(format string, msg kafka.Message) (sample, error) {
 	default:
 		return sample{}, fmt.Errorf("unknown metric format %q", format)
 	}
+	// Both wire formats specify an absolute instant. Use UTC throughout
+	// ingestion and replay, retaining the original bytes for projections.
+	s.At = s.At.UTC()
 	return s, s.validate()
 }

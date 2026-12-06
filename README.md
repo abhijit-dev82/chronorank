@@ -34,6 +34,8 @@ go run ./cmd/flowrank -mode serve -engine rings -retention 4h \
 
 This creates three UTC-aligned ring levels per active group. A JSON observation with `"counters":{"bytes":1500,"packets":3}` contributes **3** to its flow's score. The HTTP query `window=15m` returns the last 15 completed minutes even between UTC quarter hours. For high-cardinality dashboards, `-engine minute` (the default) uses the same period list to publish trailing boards from shared minute aggregates. [Worker setup, including binary protobuf](examples/flowrank/README.md#select-the-periods-and-score)
 
+Across regions, send the metric's event time as RFC 3339 with `Z` or an explicit numeric offset. The worker normalizes it to UTC before ranking or archiving. Window boundaries and the query response's `as_of` use UTC.
+
 Embedded applications can configure the raw engine and field extractor independently.
 
 ```go
@@ -92,7 +94,7 @@ err = engine.Write(chronorank.Event[int64]{At: at, Key: flowID, Score: bytes, Me
 
 After publication, `snapshot.At(i).Metadata.Bytes()` returns a caller-owned copy of the winning key's JSON. Ranking still uses score and key. A held snapshot retains its original metadata through eviction, and the shard merger carries each winner's object through to the response.
 
-The writer shares the encoded object across observations of the same key. Raw ring buckets hold references for their annotated keys. The minute ranker keeps one metadata index per group that uses metadata. The published [capacity measurements](docs/capacity.md) used unannotated samples.
+The writer shares the encoded object across observations of the same key. Raw ring buckets hold references for their annotated keys. The minute ranker keeps one metadata index per group that uses metadata. The four-hour benchmark compares retained memory, lookup time and JSON response time with and without a fixed object on each flow. [Measurements for 1,000 tenants](docs/benchmarks.md#four-hours-and-1000-tenants)
 
 Supply the same metadata on every observation for a retained key, including late events. The minute ranker compares keys within each group. A different object, or switching between absence and presence, returns `ErrMetadataConflict` before that observation updates the score. After the last observation expires, the key can receive new metadata. Object member order and whitespace are ignored, array order and JSON number spellings are preserved. [Kafka input and HTTP examples](examples/flowrank/README.md#ranked-entry-metadata)
 

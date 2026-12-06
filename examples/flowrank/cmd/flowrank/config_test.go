@@ -131,6 +131,55 @@ func TestJSONKafkaScore(t *testing.T) {
 	}
 }
 
+func TestMetricEventTimeUTC(t *testing.T) {
+	end := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+	var events []chronorank.WindowEvent[int64]
+	for _, format := range []string{"json", "protobuf"} {
+		decode := func(at string) (sample, error) {
+			if format == "json" {
+				return decodeSample(format, kafka.Message{Value: []byte(`{"at":"` + at + `","tenant":"t","flow":"f","bytes":1}`)})
+			}
+			return decodeSample(format, kafka.Message{Value: []byte{0x08, 1}, Headers: []kafka.Header{
+				{Key: "at", Value: []byte(at)}, {Key: "tenant", Value: []byte("t")}, {Key: "flow", Value: []byte("f")},
+			}})
+		}
+		for _, at := range []string{
+			"2026-03-31T23:59:59.999999999Z", "2026-03-31T19:59:59.999999999-04:00", "2026-04-01T05:29:59.999999999+05:30",
+		} {
+			s, err := decode(at)
+			if err != nil || s.At != end.Add(-time.Nanosecond) {
+				t.Fatalf("%s at %q decoded as %v (%v), err=%v", format, at, s.At, s.At.Location(), err)
+			}
+			events = append(events, chronorank.WindowEvent[int64]{At: s.At, Group: s.Tenant, Key: s.Flow, Score: 1})
+		}
+		if _, err := decode("2026-04-01T05:29:59"); err == nil {
+			t.Errorf("%s accepted a timestamp without a UTC offset", format)
+		}
+	}
+	// A publisher in another region uses the same exclusive end instant.
+	regionalEnd := end.In(time.FixedZone("UTC+09", 9*60*60))
+	events = append(events, chronorank.WindowEvent[int64]{At: regionalEnd, Group: "t", Key: "f", Score: 100})
+	for _, engine := range []string{"minute", "rings"} {
+		r := testRanker(t, engine, nil, func() time.Time { return regionalEnd })
+		if _, err := r.WriteBatch(events); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Publish(regionalEnd); err != nil {
+			t.Fatal(err)
+		}
+		view := r.View()
+		if view.AsOf() != end {
+			t.Fatalf("%s publication = %v (%v), want %v", engine, view.AsOf(), view.AsOf().Location(), end)
+		}
+		for _, width := range []time.Duration{5 * time.Minute, 15 * time.Minute} {
+			board, err := view.Top("t", width)
+			if err != nil || board.Len() != 1 || board.At(0).Score != 6 {
+				t.Fatalf("%s %v board = %v, err=%v", engine, width, board.Entries(), err)
+			}
+		}
+	}
+}
+
 func TestProjectionSetupErrors(t *testing.T) {
 	desc := metricDescriptorFile(t)
 	malformed := filepath.Join(t.TempDir(), "invalid.pb")

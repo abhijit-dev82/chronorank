@@ -7,6 +7,8 @@ package main
 import (
 	"cmp"
 	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -16,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/abhijit-dev82/chronorank/internal/rankapi"
 	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
 )
 
@@ -54,12 +57,29 @@ func flowID(seq, minute int, churn bool) int {
 
 func bytesEstimate(seq int) int64 { return int64(64+seq%1437) * 1000 }
 
+// Identically sized, immutable attributes. The exporter/interface combination
+// distinguishes every tenant-flow pair in both generated distributions.
+func flowMetadata(group, id int) chronorank.Metadata {
+	data := fmt.Sprintf(`{"dst_port":443,"exporter":"leaf-%04d","ingress":"if-%04d","region":"dc-%02d","transport":"tcp"}`, group, id, group%4)
+	m, err := chronorank.ParseMetadata([]byte(data))
+	if err != nil {
+		log.Fatal(err)
+	}
+	return m
+}
+
+type fixture struct {
+	key      string
+	metadata chronorank.Metadata
+}
+
 type sampleSource struct {
-	start  time.Time
-	churn  bool
-	names  [groups]string
-	keys   [groups][keysPerMinute]string
-	events []chronorank.WindowEvent[int64]
+	start        time.Time
+	churn        bool
+	withMetadata bool
+	names        [groups]string
+	keys         [groups][keysPerMinute]fixture
+	events       []chronorank.WindowEvent[int64]
 }
 
 func (s *sampleSource) minute(n int) []chronorank.WindowEvent[int64] {
@@ -70,7 +90,11 @@ func (s *sampleSource) minute(n int) []chronorank.WindowEvent[int64] {
 				if s.churn {
 					id += n * keysPerMinute
 				}
-				s.keys[group][k] = flow(group, id)
+				f := fixture{key: flow(group, id)}
+				if s.withMetadata {
+					f.metadata = flowMetadata(group, id)
+				}
+				s.keys[group][k] = f
 			}
 		}
 	}
@@ -80,11 +104,13 @@ func (s *sampleSource) minute(n int) []chronorank.WindowEvent[int64] {
 	for i := range rows {
 		seq := first + i
 		group := seq % groups
+		f := s.keys[group][seq/groups%keysPerMinute]
 		rows[i] = chronorank.WindowEvent[int64]{
-			At:    at.Add(time.Minute * time.Duration(i) / time.Duration(len(rows))),
-			Group: s.names[group],
-			Key:   s.keys[group][seq/groups%keysPerMinute],
-			Score: bytesEstimate(seq),
+			At:       at.Add(time.Minute * time.Duration(i) / time.Duration(len(rows))),
+			Group:    s.names[group],
+			Key:      f.key,
+			Score:    bytesEstimate(seq),
+			Metadata: f.metadata,
 		}
 	}
 	return rows
@@ -108,17 +134,21 @@ func verify(r *chronorank.MinuteRanker[int64], source *sampleSource) {
 	const end = retained + measured
 	for _, g := range []int{0, groups / 2, groups - 1} {
 		for _, width := range widths {
-			sums := make(map[string]int64)
+			sums := make(map[int]int64)
 			for n := end - int(width/time.Minute); n < end; n++ {
 				first, last := through(n), through(n+1)
 				seq := first + (groups+g-first%groups)%groups
 				for ; seq < last; seq += groups {
-					sums[flow(g, flowID(seq, n, source.churn))] += bytesEstimate(seq)
+					sums[flowID(seq, n, source.churn)] += bytesEstimate(seq)
 				}
 			}
 			want := make([]chronorank.RankEntry[int64], 0, len(sums))
-			for k, v := range sums {
-				want = append(want, chronorank.RankEntry[int64]{Key: k, Score: v})
+			for id, v := range sums {
+				row := chronorank.RankEntry[int64]{Key: flow(g, id), Score: v}
+				if source.withMetadata {
+					row.Metadata = flowMetadata(g, id)
+				}
+				want = append(want, row)
 			}
 			slices.SortFunc(want, func(a, b chronorank.RankEntry[int64]) int {
 				if c := cmp.Compare(b.Score, a.Score); c != 0 {
@@ -147,6 +177,7 @@ func (c *cost) measure(f func()) {
 
 func main() {
 	churn := flag.Bool("churn", false, "replace each tenant's four flow keys every minute")
+	metadata := flag.Bool("metadata", false, "attach fixed, flow-specific JSON metadata to every observation")
 	flag.Parse()
 	runtime.GOMAXPROCS(2)
 	r, err := chronorank.NewMinuteRanker[int64](chronorank.MinuteConfig{
@@ -156,7 +187,7 @@ func main() {
 		log.Fatal(err)
 	}
 	source := sampleSource{
-		start: time.Date(2026, 4, 1, 8, 0, 0, 0, time.UTC), churn: *churn,
+		start: time.Date(2026, 4, 1, 8, 0, 0, 0, time.UTC), churn: *churn, withMetadata: *metadata,
 		events: make([]chronorank.WindowEvent[int64], (samplesPer15m+14)/15),
 	}
 	for g := range source.names {
@@ -188,6 +219,10 @@ func main() {
 			}
 		})
 	}
+	// Drop the generator batch and its references to flow keys and metadata.
+	// The ranker remains live for subsequent queries.
+	source.events = nil
+	clear(source.keys[:])
 	runtime.GC()
 	_, rss := usage()
 	var m runtime.MemStats
@@ -195,12 +230,17 @@ func main() {
 	fmt.Printf("go=%s %s/%s groups=%d new_keys_each_minute=%t samples_per_quarter=%d retained_events=%d measured_events=%d\n",
 		runtime.Version(), runtime.GOOS, runtime.GOARCH, groups, *churn, samplesPer15m,
 		through(retained), through(retained+measured)-through(retained))
+	payloadBytes := 0
+	if *metadata {
+		payloadBytes = len(flowMetadata(0, 0).Bytes())
+	}
+	fmt.Printf("metadata=%t payload_bytes_per_flow=%d\n", *metadata, payloadBytes)
 	fmt.Printf("live_heap_MiB=%.2f peak_RSS_MiB=%.2f write_wall_ms/min=%.3f write_cpu_ms/min=%.3f publish_wall_ms/min=%.3f publish_cpu_ms/min=%.3f\n",
 		float64(m.HeapAlloc)/(1<<20), rss, write.wall.Seconds()*1000/measured, write.cpu.Seconds()*1000/measured,
 		publish.wall.Seconds()*1000/measured, publish.cpu.Seconds()*1000/measured)
 	verify(r, &source)
 	for _, w := range widths[:2] {
-		const repeats = 200
+		const repeats = 2000
 		var checksum int64
 		start := time.Now()
 		for i := 0; i < repeats; i++ {
@@ -217,5 +257,38 @@ func main() {
 		}
 		fmt.Printf("window=%s full_read_ns/op=%.2f checksum=%d\n", w, float64(time.Since(start).Nanoseconds())/(repeats*groups), checksum)
 	}
+	for _, w := range widths[:2] {
+		measureJSON(r, &source.names, w)
+	}
 	fmt.Println("oracle=passed")
+}
+
+// Time a local board response including lookup, copying the winners and JSON
+// serialization. Render the fixture's binary five-tuples as printable hex
+// keys in both arms. The encoded byte count verifies the payload is consumed.
+func measureJSON(r *chronorank.MinuteRanker[int64], names *[groups]string, width time.Duration) {
+	const repeats = 10
+	const count = groups * repeats
+	var size int64
+	runtime.GC()
+	start := time.Now()
+	for i := 0; i < repeats; i++ {
+		for _, name := range names {
+			view := r.View()
+			s, err := view.Top(name, width)
+			if err != nil {
+				log.Fatal(err)
+			}
+			rows := s.Entries()
+			for j := range rows {
+				rows[j].Key = hex.EncodeToString([]byte(rows[j].Key))
+			}
+			data, err := json.Marshal(rankapi.Board{AsOf: view.AsOf(), MetricID: rankapi.LegacyMetricID, Entries: rows})
+			if err != nil {
+				log.Fatal(err)
+			}
+			size += int64(len(data))
+		}
+	}
+	fmt.Printf("window=%s json_ns/op=%.2f json_bytes/op=%.1f\n", width, float64(time.Since(start).Nanoseconds())/count, float64(size)/count)
 }

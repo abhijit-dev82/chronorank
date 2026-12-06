@@ -49,6 +49,8 @@ A JSON record can supply several candidate scores.
 
 Here `counters.packets` contributes 3. Choosing `counters.bytes` contributes 1500. Use a timestamp inside the current retention window when sending a test record.
 
+Use RFC 3339 event times with an explicit timezone in the JSON `at` field or protobuf Kafka `at` header. Producers can send UTC with `Z` or a numeric offset. The worker converts the instant to UTC at ingress. For example, `2026-04-01T05:30:00+05:30` and `2026-03-31T20:00:00-04:00` both land at `2026-04-01T00:00:00Z`. A timestamp without a timezone is rejected. PostgreSQL stores the instant as Unix nanoseconds alongside the original payload, and the query response reports its exclusive `as_of` boundary in UTC.
+
 | Setting | Behavior |
 | --- | --- |
 | `-periods` | A strictly increasing comma-separated list of positive whole minutes, each within retention. Only listed widths are queryable. Include `4h` explicitly if you want a 4h board as well. Omitting the flag selects 5m, 15m and 1h where they fit, plus the retention width. |

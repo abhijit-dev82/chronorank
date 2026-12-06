@@ -194,10 +194,11 @@ func TestPostgresMetadataReplay(t *testing.T) {
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		t.Fatal(err)
 	}
-	at := time.Now().UTC()
+	at := time.Date(2026, 3, 31, 20, 0, 0, 123456789, time.FixedZone("UTC-04", -4*60*60))
+	wantUTC := time.Date(2026, 4, 1, 0, 0, 0, 123456789, time.UTC)
 	for _, format := range []string{"json", "protobuf"} {
 		t.Run(format, func(t *testing.T) {
-			a := postgresArchive{db, fmt.Sprintf("meta-%s-%d", format, at.UnixNano())}
+			a := postgresArchive{db, fmt.Sprintf("meta-%s-%d", format, time.Now().UnixNano())}
 			if _, err := a.initialize(ctx, bounds{0: {0, 1}}); err != nil {
 				t.Fatal(err)
 			}
@@ -208,7 +209,7 @@ func TestPostgresMetadataReplay(t *testing.T) {
 			}
 			s := sample{At: at, Tenant: "blue", Flow: "key", format: format, Metadata: v, payload: []byte{8, 1}}
 			if format == "json" {
-				s.payload = []byte(`{"score":1,"metadata":` + string(fields) + `}`)
+				s.payload = []byte(`{"at":"` + at.Format(time.RFC3339Nano) + `","score":1,"metadata":` + string(fields) + `}`)
 			}
 			if err := a.append(ctx, message{0, 0, s}); err != nil {
 				t.Fatal(err)
@@ -216,6 +217,9 @@ func TestPostgresMetadataReplay(t *testing.T) {
 			n := 0
 			next, err := a.restore(ctx, at.Add(-time.Minute), func(restored sample) error {
 				n++
+				if restored.At != wantUTC {
+					t.Errorf("restored time %v (%v), want %v", restored.At, restored.At.Location(), wantUTC)
+				}
 				if restored.Metadata != v || !bytes.Equal(s.payload, restored.payload) {
 					t.Errorf("restored metadata %s, payload %q", restored.Metadata.Bytes(), restored.payload)
 				}
