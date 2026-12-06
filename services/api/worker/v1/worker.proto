@@ -7,8 +7,8 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/abhijit-dev82/chronorank/services/api/worker/v1;workerv1";
 
-// Each server represents one independent ranking shard. Scope resolution is
-// performed by the caller before it selects the shards to query.
+// Each server serves one copy of a ranking shard. The caller selects shards
+// by scope and accepts one response per logical shard.
 service RankingWorker {
   rpc TopK(TopKRequest) returns (TopKResponse);
 }
@@ -31,6 +31,9 @@ message HeartbeatRequest {
   string endpoint = 4;
   // False while rebuilding. The shard still counts toward scope completeness.
   bool ready = 5;
+  // Stable identity of this copy within its shard. Required by the shared
+  // registry, omitted for a single-instance file registry.
+  string replica_id = 6;
 }
 
 message HeartbeatResponse {
@@ -62,6 +65,12 @@ message TopKResponse {
   string metric_id = 2;
   // Sorted by descending score and ascending key for ties.
   repeated RankEntry entries = 3;
+  // The serving worker's configured identity and current process lease.
+  // The gateway verifies all four fields against the selected HA replica.
+  string scope = 4;
+  string shard_id = 5;
+  string replica_id = 6;
+  string instance_id = 7;
 }
 
 message RankEntry {

@@ -35,7 +35,12 @@ func TestWorkerTopKOverGRPC(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ready atomic.Bool
-	server, err := newRPCServer(rank, &ready, "json:packets", "fabric-a", "", "")
+	reg, err := newWorkerRegistration("grpc://127.0.0.1:9090", workerIdentity{scope: "fabric-a", shardID: "flows", replicaID: "worker-1"}, "grpc://127.0.0.1:9091", "test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.conn.Close() })
+	server, err := newRPCServer(rank, &ready, "json:packets", reg.workerIdentity, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,6 +66,9 @@ func TestWorkerTopKOverGRPC(t *testing.T) {
 	rows, err := client.TopK(ctx, q)
 	if err != nil || len(rows.GetEntries()) != 1 || rows.GetEntries()[0].GetKey() != "a" || rows.GetEntries()[0].GetScore() != math.MaxInt64 || !rows.AsOf.AsTime().Equal(end) || rows.MetricId != "json:packets" {
 		t.Fatalf("scope board: %v, %v", rows, err)
+	}
+	if rows.Scope != reg.scope || rows.ShardId != reg.shardID || rows.ReplicaId != reg.replicaID || rows.InstanceId != reg.instanceID {
+		t.Fatalf("reply to unscoped request did not identify the serving replica: %v", rows)
 	}
 	q.Tenant = proto.String("blue")
 	q.Scope = "fabric-a"

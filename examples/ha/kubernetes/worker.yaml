@@ -1,0 +1,111 @@
+# Repeat for each independent input topic by replacing flows-a throughout.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: flows-a
+spec:
+  serviceName: chronorank-workers
+  replicas: 2
+  podManagementPolicy: OrderedReady
+  minReadySeconds: 5
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app: chronorank-worker
+      shard: flows-a
+  template:
+    metadata:
+      labels:
+        app: chronorank-worker
+        shard: flows-a
+    spec:
+      automountServiceAccountToken: false
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: chronorank-worker
+                  shard: flows-a
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: worker
+          image: chronorank:ha
+          imagePullPolicy: IfNotPresent
+          command: ["/flowrank"]
+          args:
+            - "-mode=serve"
+            - "-topic=flows-a"
+            - "-broker=$(KAFKA_BROKER)"
+            - "-scope=fabric-a"
+            - "-shard-id=flows-a"
+            - "-replica-id=$(POD_NAME)"
+            - "-listen=:8080"
+            - "-grpc-listen=:9091"
+            - "-grpc-cert=/tls/tls.crt"
+            - "-grpc-key=/tls/tls.key"
+            - "-registry=grpcs://chronorank-registry:9090"
+            - "-advertise=grpcs://$(POD_NAME).chronorank-workers:9091"
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: worker-grpc
+              containerPort: 9091
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 3
+            timeoutSeconds: 2
+            failureThreshold: 2
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: KAFKA_BROKER
+              valueFrom:
+                configMapKeyRef:
+                  name: chronorank-config
+                  key: KAFKA_BROKER
+            - name: FLOWRANK_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: chronorank-access
+                  key: FLOWRANK_DSN
+            - name: CHRONORANK_REGISTRY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: chronorank-access
+                  key: CHRONORANK_REGISTRY_TOKEN
+            - name: SSL_CERT_FILE
+              value: /trust/ca.crt
+          volumeMounts:
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+            - name: trust
+              mountPath: /trust
+              readOnly: true
+      volumes:
+        - name: tls
+          secret:
+            secretName: chronorank-worker-tls
+        - name: trust
+          configMap:
+            name: chronorank-config
+            items:
+              - key: ca.crt
+                path: ca.crt
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: flows-a
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: chronorank-worker
+      shard: flows-a

@@ -88,6 +88,8 @@ Each Kafka topic carries observations for one scope. Within a scope, send every 
 
 ### Register workers automatically
 
+For multiple query pods, use the PostgreSQL registry with two independently warmed copies of each shard. Each copy has a stable `-replica-id`, and both share the same `-shard-id`, topic and scoring configuration. The following single-gateway example uses file registration. [Kubernetes manifests and failover walkthrough](../ha/README.md)
+
 Start one query gateway with a persistent path for membership. Supply the same `CHRONORANK_REGISTRY_TOKEN` to the gateway, its workers, and the retirement command. For a local example, run these commands from the repository root and start the processes in shells that inherit the exported variable.
 
 ```sh

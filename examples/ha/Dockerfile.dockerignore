@@ -1,0 +1,14 @@
+**
+!go.mod
+!pkg/
+!pkg/**
+!internal/
+!internal/**
+!adapters/
+!adapters/protobuf/
+!adapters/protobuf/**
+!services/
+!services/**
+!examples/
+!examples/flowrank/
+!examples/flowrank/**

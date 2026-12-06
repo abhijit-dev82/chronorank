@@ -12,9 +12,9 @@ import (
 	"github.com/abhijit-dev82/chronorank/pkg/chronorank"
 )
 
-func workerHandler(rank workerRanker, ready *atomic.Bool, metricID string) http.Handler {
+func workerHandler(rank workerRanker, ready *atomic.Bool, metricID string, reg *workerRegistration) http.Handler {
 	mux := http.NewServeMux()
-	// Both endpoints stay unavailable until DB restore and Kafka catch-up finish.
+	// Readiness and ranking requests share the DB restore and Kafka catch-up gate.
 	handle := func(pattern string, serve http.HandlerFunc) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			if !ready.Load() {
@@ -24,6 +24,13 @@ func workerHandler(rank workerRanker, ready *atomic.Bool, metricID string) http.
 			serve(w, r)
 		})
 	}
+	handle("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if !reg.registeredForTraffic() {
+			http.Error(w, "waiting for replica registration", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
 	handle("GET /top", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		width, err := time.ParseDuration(q.Get("window"))

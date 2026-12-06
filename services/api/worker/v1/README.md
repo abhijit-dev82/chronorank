@@ -1,12 +1,14 @@
 # Ranking and registration RPCs
 
-The gateway calls `chronorank.worker.v1.RankingWorker/TopK` once per shard in the requested scope. The request carries the scope, common publication time, window, K, and optional tenant. The reply identifies the publication and score field and carries that shard's sorted entries. [Protocol definition](worker.proto)
+The gateway calls `chronorank.worker.v1.RankingWorker/TopK` on a ready replica of each logical shard in the requested scope. Requests carry the scope, common publication time, window, K, and optional tenant. If a replica is unavailable the HA gateway can retry a sibling with the same request. It accepts one sorted list per logical shard. Each HA reply identifies the score field and publication and returns the serving worker's configured scope, shard, replica and current process ID so the gateway can check the source. [Protocol definition](worker.proto)
 
 ## Worker registration
 
 When the gateway uses dynamic membership, workers call `chronorank.worker.v1.ShardRegistry/Heartbeat` for each scope they serve. A registration identifies a logical shard by `(scope, shard_id)`. Keep the shard ID stable across restarts and generate a fresh `instance_id` for each worker process. Advertise the `grpc://host:port` or `grpcs://host:port` address the gateway can dial.
 
-Renew the lease before `lease_millis` elapses and set `ready` only after recovery completes. A rebuilding or expired shard makes queries for its scope unavailable. When a shard permanently leaves the scope, `ShardRegistry/Retire` removes its membership. A worker supplies its instance ID when retiring its own membership. An operator can omit the instance ID to retire an expired shard.
+With the shared PostgreSQL registry, set a distinct, stable `replica_id` and advertise a replica-specific address for each full copy of the same shard. Replicas use the same input topic, scope, shard ID, metric and ranking settings. With the single-instance file registry, omit `replica_id`.
+
+Renew the lease before `lease_millis` elapses and set `ready` only after recovery completes. A scope is unavailable when a required shard has no ready, live replica. To permanently retire a shard, stop its replicas and wait for their leases to expire. An operator can then call `ShardRegistry/Retire` with the scope and shard ID.
 
 ## Regenerate Go bindings
 

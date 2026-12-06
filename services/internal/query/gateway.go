@@ -33,10 +33,12 @@ const (
 	maxCombinedBytes = 32 << 20
 )
 
-// Gateway serves the HTTP client API and owns one reusable gRPC channel per shard.
+// Gateway serves the HTTP client API and owns the outbound worker channels.
 type Gateway struct {
 	workerv1.UnimplementedShardRegistryServer
-	registry *registry // nil when using the static route file
+	registry *registry // local-file registry
+	shared   *pgStore  // shared registry, for multiple gateways and warm replicas
+	channels replicaChannels
 	routes   map[string][]workerv1.RankingWorkerClient
 	conns    []*grpc.ClientConn
 	now      func() time.Time
@@ -89,6 +91,10 @@ func dialWorker(endpoint workerEndpoint) (*grpc.ClientConn, error) {
 
 // Close releases the gateway's worker connections.
 func (g *Gateway) Close() error {
+	if g.shared != nil {
+		g.channels.close()
+		return g.shared.close()
+	}
 	if g.registry != nil {
 		return g.registry.close()
 	}
@@ -152,11 +158,6 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	workers, version, routeErr := g.resolve(route)
-	if routeErr != nil {
-		replyError(w, routeErr.status, routeErr.text)
-		return
-	}
 	request := &workerv1.TopKRequest{Scope: route, End: timestamppb.New(end), WindowMinutes: int64(width / time.Minute), K: uint32(k)}
 	if tenant := params.Get("tenant"); tenant != "" {
 		if !utf8.ValidString(tenant) {
@@ -167,11 +168,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), g.timeout)
 	defer cancel()
-	board, err := g.gather(ctx, workers, request)
-	if g.registry != nil && !g.registry.current(route, version, g.now) {
-		replyError(w, http.StatusServiceUnavailable, "shard membership changed or expired during query")
-		return
-	}
+	board, err := g.top(ctx, request)
 	if err != nil {
 		status := http.StatusServiceUnavailable
 		var failure *workerError
@@ -185,6 +182,21 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(result{Scope: scope, LegacyRegion: legacyRegion, Window: params.Get("window"), Tenant: params.Get("tenant"), Board: *board})
+}
+
+func (g *Gateway) top(ctx context.Context, request *workerv1.TopKRequest) (*rankapi.Board, error) {
+	if g.shared != nil {
+		return g.sharedTop(ctx, request)
+	}
+	workers, version, routeErr := g.resolve(request.Scope)
+	if routeErr != nil {
+		return nil, routeErr
+	}
+	board, err := g.gather(ctx, workers, request)
+	if g.registry != nil && !g.registry.current(request.Scope, version, g.now) {
+		return nil, &workerError{http.StatusServiceUnavailable, "shard membership changed or expired during query"}
+	}
+	return board, err
 }
 
 func replyError(w http.ResponseWriter, status int, message string) {
@@ -246,7 +258,7 @@ func (g *Gateway) gather(ctx context.Context, workers []workerv1.RankingWorkerCl
 	// entries, including those that would be dropped by the final limit.
 	seen := make(map[string]struct{})
 	shards := make([][]chronorank.RankEntry[int64], len(boards))
-	metricID := boards[0].MetricID // Routes require at least one worker per scope.
+	metricID := boards[0].MetricID // One validated board per logical shard.
 	for i, board := range boards {
 		if board.MetricID != metricID {
 			return nil, &workerError{http.StatusBadGateway, "workers rank different metrics"}

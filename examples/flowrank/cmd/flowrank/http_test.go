@@ -35,7 +35,7 @@ func TestWorkerHTTP(t *testing.T) {
 	}
 	var ready atomic.Bool
 	const metricID = "json:counters.packets"
-	handler := workerHandler(r, &ready, metricID)
+	handler := workerHandler(r, &ready, metricID, nil)
 	request := func(uri string, status int) rankapi.Board {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -108,6 +108,19 @@ func TestUntilNextMinute(t *testing.T) {
 		}
 		if got := untilNextMinute(now); got != tc.want {
 			t.Errorf("starting %s: wait %s; want %s", now, got, tc.want)
+		}
+	}
+}
+
+func TestWorkerReadinessProbe(t *testing.T) {
+	var ready atomic.Bool
+	handler := workerHandler(nil, &ready, "", nil) // readiness never reads a board
+	for _, want := range []int{http.StatusServiceUnavailable, http.StatusOK, http.StatusServiceUnavailable} {
+		ready.Store(want == http.StatusOK)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		if rec.Code != want {
+			t.Errorf("GET /readyz: got %d, want %d", rec.Code, want)
 		}
 	}
 }

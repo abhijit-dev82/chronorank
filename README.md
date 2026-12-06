@@ -177,7 +177,7 @@ The read workload has four populated base buckets. The write workload rotates th
 
 `rankquery` routes each request by `scope`, a name you assign to a set of shards. A scope can identify a fabric, cluster, or application. The worker configuration selects the metric used to rank keys. To find the ten highest-scoring flows in `fabric-a`, the gateway sends a gRPC `TopK` request to each shard configured for that scope, pins all requests to the same completed UTC minute, and returns the merged Top-10 as HTTP JSON.
 
-Workers can register their scope, stable shard ID and gRPC address with a running gateway. The gateway persists membership and waits for all expected shards to report ready, including after a restart. To enable discovery, give the gateway `-registry-listen` and `-registry-state`. The `-routes` option below loads a static configuration. [Add, restart and retire a shard](examples/flowrank/README.md#register-workers-automatically)
+Workers can register their scope, stable shard ID and gRPC address with a running gateway. For high availability, run multiple gateways with `-registry-backend postgres` and the same `CHRONORANK_REGISTRY_DSN`. Two warm workers with the same shard ID and different `-replica-id` values each consume the shard's full topic. The gateway retries an unavailable replica and accepts one leaderboard per logical shard. A single gateway can persist membership with `-registry-state`. The `-routes` option below loads a static configuration. [HA setup and failover example](examples/ha/README.md) · [Worker registration](examples/flowrank/README.md#register-workers-automatically)
 
 ```sh
 go -C services run ./cmd/rankquery -routes ../examples/flowrank/routes.example.json
@@ -185,7 +185,7 @@ go -C services run ./cmd/rankquery -routes ../examples/flowrank/routes.example.j
 curl -fsS 'http://127.0.0.1:8090/v1/top?scope=fabric-a&window=15m&k=10'
 ```
 
-Each example worker consumes one Kafka topic and publishes both per-tenant and all-tenant flow totals for its shard. On restart it recovers contributions and per-partition next offsets from one PostgreSQL snapshot, catches up to Kafka, then serves rankings. Kafka and PostgreSQL drivers live in the worker example module. The gateway and worker use Go 1.26 or newer and share the [versioned protobuf service](services/api/worker/v1). The ranking library supports Go 1.22 and uses the standard library. [Worker setup, scope routing and recovery](examples/flowrank/README.md)
+Each example worker consumes one Kafka topic and publishes both per-tenant and all-tenant flow totals for its shard. On restart it recovers contributions and per-partition next offsets from one PostgreSQL snapshot, catches up to Kafka, then serves rankings. The gateway and worker use Go 1.26 or newer and share the versioned protobuf service. The ranking library supports Go 1.22 and uses the standard library. [Worker RPC](services/api/worker/v1) · [Worker setup, scope routing and recovery](examples/flowrank/README.md)
 
 For multi-tenant flow dashboards, the sizing note models a four-hour horizon from admitted sample rate and flow churn and includes measured process CPU and memory. [Sizing multi-tenant flow rankings](docs/capacity.md)
 

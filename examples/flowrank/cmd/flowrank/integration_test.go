@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -139,12 +140,17 @@ func checkMetricHandoff(t *testing.T, ctx context.Context, db *sql.DB, broker, f
 		stop()
 	}
 	if format == "json" {
+		// The first 49 bytes are archived. The final 6 exist only on Kafka.
+		produce(record(now.Add(-time.Minute), "bravo", 6, 1))
+		byteScore, packetScore := projection("bytes"), projection("counters.packets")
+		t.Run("two_warm_replicas", func(t *testing.T) {
+			checkWarmReplicas(t, ctx, a, feed, byteScore, now, 55)
+		})
 		// Recreate a pre-projection archive row with only estimated_bytes.
 		if _, err := db.ExecContext(ctx, `UPDATE flow_samples SET payload=NULL,payload_format=NULL,estimated_bytes=40
             WHERE topic=$1 AND partition_id=0 AND source_offset=0`, topic); err != nil {
 			t.Fatal(err)
 		}
-		byteScore, packetScore := projection("bytes"), projection("counters.packets")
 		legacySeen := false
 		_, err := a.restore(ctx, now.Add(-time.Hour), func(s sample) error {
 			if s.Tenant != "alpha" {
@@ -161,6 +167,42 @@ func checkMetricHandoff(t *testing.T, ctx context.Context, db *sql.DB, broker, f
 		})
 		if !legacySeen || err != nil {
 			t.Fatalf("legacy restore: seen=%v error=%v", legacySeen, err)
+		}
+	}
+}
+
+// Keep both replicas live until both have captured the same complete Kafka
+// tail. A consumer group dividing the partition between them cannot pass.
+func checkWarmReplicas(t *testing.T, ctx context.Context, a archive, feed source, p scoreProjection, now time.Time, want int64) {
+	t.Helper()
+	clock := func() time.Time { return now }
+	replicas := []workerRanker{
+		testRanker(t, "minute", nil, clock),
+		testRanker(t, "minute", nil, clock),
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	var workers sync.WaitGroup
+	defer func() { cancel(); workers.Wait() }()
+	ready := make(chan struct{}, len(replicas))
+	done := make(chan error, len(replicas))
+	for _, replica := range replicas {
+		workers.Go(func() {
+			done <- recoverAndFollow(ctx, a, feed, replica, 4*time.Hour, p, clock, nil, func() { ready <- struct{}{} })
+		})
+	}
+	for range replicas {
+		select {
+		case <-ready:
+		case err := <-done:
+			t.Fatalf("warm replica stopped before both caught up: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	for i, replica := range replicas {
+		board, err := replica.View().Top("", 15*time.Minute)
+		if err != nil || board.Len() != 1 || board.At(0).Key != "red" || board.At(0).Score != want {
+			t.Fatalf("replica %d: board %v, error %v, want red=%d", i, board.Entries(), err, want)
 		}
 	}
 }

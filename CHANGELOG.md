@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added a shared PostgreSQL shard registry for multiple query gateways, warm worker replicas with stable identities, and bounded gRPC failover that merges one board per logical shard. [Kubernetes example and failure test](examples/ha/README.md)
+
 - Added gRPC worker self-registration and retirement. The query gateway persists expected shard IDs and returns HTTP 503 for a scope while any member is rebuilding or missing.
 
 - The HTTP query gateway now uses gRPC to fetch Top-K from the shards assigned to a scope. Point the route file at the workers’ gRPC listeners when upgrading.

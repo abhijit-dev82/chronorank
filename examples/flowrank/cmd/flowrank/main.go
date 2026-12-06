@@ -34,6 +34,7 @@ func run(ctx context.Context) error {
 	registry := flag.String("registry", "", "gRPC registry endpoint for worker self-registration")
 	scope := flag.String("scope", "", "ranking scope served by this worker")
 	shardID := flag.String("shard-id", "", "stable logical shard ID within the scope")
+	replicaID := flag.String("replica-id", "", "stable replica ID within the shard for shared registry mode")
 	advertise := flag.String("advertise", "", "grpc:// or grpcs:// worker endpoint reachable from the query gateway")
 	retention := flag.Duration("retention", 4*time.Hour, "ranking history (whole minutes)")
 	engine := flag.String("engine", "minute", "ranking backend: minute or rings")
@@ -48,7 +49,8 @@ func run(ctx context.Context) error {
 	descriptor := flag.String("proto-descriptor", "", "binary FileDescriptorSet including imports (protobuf serving)")
 	messageName := flag.String("proto-message", "", "fully qualified protobuf message name (protobuf serving)")
 	flag.Parse()
-	if *mode != "serve" && (*registry != "" || *scope != "" || *shardID != "" || *advertise != "") {
+	identity := workerIdentity{scope: *scope, shardID: *shardID, replicaID: *replicaID}
+	if *mode != "serve" && (*registry != "" || identity != (workerIdentity{}) || *advertise != "") {
 		return fmt.Errorf("worker registration flags require -mode serve")
 	}
 	if *format != "json" && *format != "protobuf" {
@@ -76,12 +78,13 @@ func run(ctx context.Context) error {
 		}
 		return follow(ctx, f, next, func(m message) error { return a.append(ctx, m) }, nil, nil, nil)
 	case "serve":
-		reg, err := newWorkerRegistration(*registry, *scope, *shardID, *advertise, os.Getenv(registryclient.TokenEnv))
+		reg, err := newWorkerRegistration(*registry, identity, *advertise, os.Getenv(registryclient.TokenEnv))
 		if err != nil {
 			return err
 		}
 		if reg != nil {
 			defer reg.conn.Close()
+			identity = reg.workerIdentity
 		}
 		p, err := newProjection(*format, *field, *descriptor, *messageName)
 		if err != nil {
@@ -93,11 +96,11 @@ func run(ctx context.Context) error {
 		}
 		defer closeRanker()
 		var ready atomic.Bool
-		rpcServer, err := newRPCServer(r, &ready, p.id, *scope, *grpcCert, *grpcKey)
+		rpcServer, err := newRPCServer(r, &ready, p.id, identity, *grpcCert, *grpcKey)
 		if err != nil {
 			return err
 		}
-		server := &http.Server{Addr: *listen, Handler: workerHandler(r, &ready, p.id), ReadHeaderTimeout: 5 * time.Second}
+		server := &http.Server{Addr: *listen, Handler: workerHandler(r, &ready, p.id, reg), ReadHeaderTimeout: 5 * time.Second}
 		return serveWorker(ctx, server, rpcServer, *grpcListen, func(ctx context.Context) error {
 			caughtUp := make(chan struct{})
 			if reg != nil {

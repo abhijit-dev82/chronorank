@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/abhijit-dev82/chronorank v0.0.0-20261205173326-f6d12486131a
+	github.com/lib/pq v1.10.9
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
 )

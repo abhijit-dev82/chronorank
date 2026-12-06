@@ -27,8 +27,8 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// Each server represents one independent ranking shard. Scope resolution is
-// performed by the caller before it selects the shards to query.
+// Each server serves one copy of a ranking shard. The caller selects shards
+// by scope and accepts one response per logical shard.
 type RankingWorkerClient interface {
 	TopK(ctx context.Context, in *TopKRequest, opts ...grpc.CallOption) (*TopKResponse, error)
 }
@@ -55,8 +55,8 @@ func (c *rankingWorkerClient) TopK(ctx context.Context, in *TopKRequest, opts ..
 // All implementations must embed UnimplementedRankingWorkerServer
 // for forward compatibility.
 //
-// Each server represents one independent ranking shard. Scope resolution is
-// performed by the caller before it selects the shards to query.
+// Each server serves one copy of a ranking shard. The caller selects shards
+// by scope and accepts one response per logical shard.
 type RankingWorkerServer interface {
 	TopK(context.Context, *TopKRequest) (*TopKResponse, error)
 	mustEmbedUnimplementedRankingWorkerServer()

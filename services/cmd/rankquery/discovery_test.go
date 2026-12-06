@@ -82,6 +82,11 @@ func startRegistry(t *testing.T, stateFile string, ttl time.Duration) *registryF
 	if err != nil {
 		t.Fatal(err)
 	}
+	return serveTestGateway(t, g)
+}
+
+func serveTestGateway(t *testing.T, g *query.Gateway) *registryFixture {
+	t.Helper()
 	s, err := registryServer(g, testToken, "", "")
 	if err != nil {
 		t.Fatal(err)

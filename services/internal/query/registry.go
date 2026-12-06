@@ -112,9 +112,15 @@ func (r *registry) current(scope string, version uint64, now func() time.Time) b
 }
 
 func (g *Gateway) Heartbeat(ctx context.Context, q *workerv1.HeartbeatRequest) (*workerv1.HeartbeatResponse, error) {
+	if g.shared != nil {
+		return g.shared.heartbeat(ctx, q)
+	}
 	r := g.registry
 	if r == nil {
 		return nil, status.Error(codes.FailedPrecondition, "worker registration is disabled")
+	}
+	if q.GetReplicaId() != "" {
+		return nil, status.Error(codes.FailedPrecondition, "named replicas require a shared registry")
 	}
 	if !workerv1.ValidIdentity(q.GetScope()) || !workerv1.ValidIdentity(q.GetShardId()) || !workerv1.ValidIdentity(q.GetInstanceId()) {
 		return nil, status.Error(codes.InvalidArgument, "valid scope, shard_id and instance_id are required")
@@ -183,6 +189,9 @@ func (g *Gateway) Heartbeat(ctx context.Context, q *workerv1.HeartbeatRequest) (
 // Retire persists a deliberate membership change. Empty instance_id is an
 // operator request and may remove only a shard with no current lease.
 func (g *Gateway) Retire(ctx context.Context, q *workerv1.RetireRequest) (*emptypb.Empty, error) {
+	if g.shared != nil {
+		return g.shared.retire(ctx, q)
+	}
 	r := g.registry
 	if r == nil {
 		return nil, status.Error(codes.FailedPrecondition, "worker registration is disabled")

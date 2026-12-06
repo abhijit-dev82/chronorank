@@ -20,8 +20,8 @@ import (
 )
 
 type config struct {
-	listen, routes, registryListen, state, cert, key string
-	timeout, ttl                                     time.Duration
+	listen, routes, registryListen, backend, state, cert, key string
+	timeout, ttl                                              time.Duration
 }
 
 func main() {
@@ -37,7 +37,8 @@ func main() {
 	flag.StringVar(&c.listen, "listen", "127.0.0.1:8090", "HTTP query listen address")
 	flag.StringVar(&c.routes, "routes", "", "static JSON scope routes (alternative to registration)")
 	flag.StringVar(&c.registryListen, "registry-listen", "", "enable worker registration at this gRPC listen address")
-	flag.StringVar(&c.state, "registry-state", "", "durable membership file for this registry")
+	flag.StringVar(&c.backend, "registry-backend", "file", "registration backend: file for one gateway, postgres for shared membership")
+	flag.StringVar(&c.state, "registry-state", "", "durable membership file for the file backend")
 	flag.StringVar(&c.cert, "registry-cert", "", "registry TLS certificate chain (required off loopback)")
 	flag.StringVar(&c.key, "registry-key", "", "registry TLS private key")
 	flag.DurationVar(&c.ttl, "lease-ttl", 15*time.Second, "worker heartbeat lease lifetime, minimum 3s")
@@ -60,15 +61,31 @@ func run(ctx context.Context, c config) error {
 	var registryListener net.Listener
 	var err error
 	if c.routes != "" {
-		if c.state != "" || c.cert != "" || c.key != "" {
+		if c.state != "" || c.cert != "" || c.key != "" || c.backend != "file" {
 			return errors.New("registry options require -registry-listen")
 		}
 		gateway, err = query.New(c.routes, c.timeout)
 	} else {
-		if c.state == "" || c.ttl < 3*time.Second {
-			return errors.New("registration requires -registry-state and -lease-ttl of at least 3s")
+		if c.ttl < 3*time.Second || c.ttl%time.Millisecond != 0 {
+			return errors.New("registration requires a whole-millisecond -lease-ttl of at least 3s")
 		}
-		gateway, err = query.NewDynamic(c.state, c.ttl, c.timeout)
+		switch c.backend {
+		case "file":
+			if c.state == "" {
+				return errors.New("file registration requires -registry-state")
+			}
+			gateway, err = query.NewDynamic(c.state, c.ttl, c.timeout)
+		case "postgres":
+			dsn := os.Getenv("CHRONORANK_REGISTRY_DSN")
+			if c.state != "" || dsn == "" {
+				return errors.New("postgres registration requires CHRONORANK_REGISTRY_DSN and no -registry-state")
+			}
+			initCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			gateway, err = query.NewShared(initCtx, dsn, c.ttl, c.timeout)
+			cancel()
+		default:
+			return errors.New("-registry-backend must be file or postgres")
+		}
 	}
 	if err != nil {
 		return err
@@ -94,8 +111,19 @@ func run(ctx context.Context, c config) error {
 		return err
 	}
 	defer listener.Close()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		check, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		if err := gateway.Ready(check); err != nil {
+			http.Error(w, "registry unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.Handle("/", gateway)
 	server := &http.Server{
-		Handler: gateway, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: c.timeout + 5*time.Second,
+		Handler: mux, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: c.timeout + 5*time.Second,
 		IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10,
 	}
 	done := make(chan error, 2)

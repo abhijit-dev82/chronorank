@@ -1,0 +1,131 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: chronorank-query
+spec:
+  selector:
+    app: chronorank-query
+  ports:
+    - name: http
+      port: 8090
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chronorank-registry
+spec:
+  selector:
+    app: chronorank-query
+  ports:
+    - name: registry-grpc
+      port: 9090
+      targetPort: registry-grpc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chronorank-workers
+spec:
+  clusterIP: None
+  # Each worker advertises its own hostname from this headless Service.
+  publishNotReadyAddresses: true
+  selector:
+    app: chronorank-worker
+  ports:
+    - name: worker-grpc
+      port: 9091
+      targetPort: worker-grpc
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chronorank-query
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: chronorank-query
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app: chronorank-query
+    spec:
+      automountServiceAccountToken: false
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: chronorank-query
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: query
+          image: chronorank:ha
+          imagePullPolicy: IfNotPresent
+          command: ["/rankquery"]
+          args:
+            - "-listen=:8090"
+            - "-registry-listen=:9090"
+            - "-registry-backend=postgres"
+            - "-registry-cert=/tls/tls.crt"
+            - "-registry-key=/tls/tls.key"
+            - "-lease-ttl=15s"
+            - "-timeout=2s"
+          ports:
+            - name: http
+              containerPort: 8090
+            - name: registry-grpc
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 3
+            timeoutSeconds: 2
+            failureThreshold: 2
+          env:
+            - name: CHRONORANK_REGISTRY_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: chronorank-access
+                  key: CHRONORANK_REGISTRY_DSN
+            - name: CHRONORANK_REGISTRY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: chronorank-access
+                  key: CHRONORANK_REGISTRY_TOKEN
+            - name: SSL_CERT_FILE
+              value: /trust/ca.crt
+          volumeMounts:
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+            - name: trust
+              mountPath: /trust
+              readOnly: true
+      volumes:
+        - name: tls
+          secret:
+            secretName: chronorank-registry-tls
+        - name: trust
+          configMap:
+            name: chronorank-config
+            items:
+              - key: ca.crt
+                path: ca.crt
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: chronorank-query
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: chronorank-query

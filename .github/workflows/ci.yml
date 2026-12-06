@@ -37,7 +37,7 @@ jobs:
   recovery:
     name: PostgreSQL and Kafka recovery
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: examples/flowrank
@@ -50,10 +50,21 @@ jobs:
           go-version: 'stable'
           cache-dependency-path: examples/flowrank/go.sum
       - run: docker compose up -d --wait --wait-timeout 180
+      - name: Verify shared membership and replica failover across two gateways
+        working-directory: services
+        run: go test -v -race -count=1 ./...
+        env:
+          CHRONORANK_TEST_DSN: postgres://flowrank:flowrank@127.0.0.1:5432/flowrank?sslmode=disable
       - run: go vet ./... && go test -v -race -count=1 ./...
         env:
           FLOWRANK_TEST_DSN: postgres://flowrank:flowrank@127.0.0.1:5432/flowrank?sslmode=disable
           FLOWRANK_TEST_BROKER: 127.0.0.1:9092
+      - run: docker compose stop
+      - name: Exercise warm shard replicas and query pods on Kubernetes
+        working-directory: .
+        run: |
+          docker build -t chronorank:ha -f examples/ha/Dockerfile .
+          bash examples/ha/test-kubernetes.sh
       - if: failure()
         run: docker compose logs
       - if: always()

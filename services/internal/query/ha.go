@@ -1,0 +1,148 @@
+package query
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/abhijit-dev82/chronorank/internal/rankapi"
+	workerv1 "github.com/abhijit-dev82/chronorank/services/api/worker/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// NewShared starts a gateway using PostgreSQL for the expected shard set and
+// replica leases. Other gateways connected to the same database see the same
+// committed registry. Query deadlines include both registry reads and RPCs.
+func NewShared(ctx context.Context, dsn string, ttl, timeout time.Duration) (*Gateway, error) {
+	if timeout <= 0 || ttl < time.Millisecond || ttl%time.Millisecond != 0 {
+		return nil, errors.New("shared routing requires a positive timeout and a positive whole-millisecond lease")
+	}
+	store, err := openPGStore(ctx, dsn, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return &Gateway{shared: store, now: time.Now, timeout: timeout, slots: make(chan struct{}, maxFanout)}, nil
+}
+
+// Ready reports whether this gateway can reach its routing authority. A single
+// shard outage only affects that shard's scope and should not evict the gateway.
+func (g *Gateway) Ready(ctx context.Context) error {
+	if g.shared != nil {
+		return g.shared.ping(ctx)
+	}
+	return nil
+}
+
+func (g *Gateway) sharedTop(ctx context.Context, request *workerv1.TopKRequest) (*rankapi.Board, error) {
+	revision, shards, err := g.snapshot(ctx, request.Scope)
+	if err != nil {
+		return nil, err
+	}
+	if len(shards) == 0 {
+		return nil, unknownScope
+	}
+	// Each client here represents a logical shard. The scatter/gather routine
+	// receives exactly one result slot per shard, regardless of replica count.
+	calls := make([]shardCall, len(shards))
+	clients := make([]workerv1.RankingWorkerClient, len(shards))
+	for i, shard := range shards {
+		if len(shard.Replicas) == 0 {
+			return nil, scopeUnready
+		}
+		calls[i] = shardCall{shard: shard, channels: &g.channels}
+		clients[i] = &calls[i]
+	}
+	board, err := g.gather(ctx, clients, request)
+	if err != nil {
+		return nil, err
+	}
+	currentRevision, current, err := g.snapshot(ctx, request.Scope)
+	if err != nil {
+		return nil, err
+	}
+	// Check the instance that actually supplied each board. Independent heartbeats
+	// and a sibling replica going offline do not invalidate an accepted board.
+	if revision != currentRevision || !sameContributors(calls, current) {
+		return nil, &workerError{http.StatusServiceUnavailable, "shard membership or contributing replica changed during query"}
+	}
+	return board, ctx.Err()
+}
+
+func (g *Gateway) snapshot(ctx context.Context, scope string) (int64, []pgShard, error) {
+	revision, shards, err := g.shared.snapshot(ctx, scope)
+	if err == nil {
+		return revision, shards, nil
+	}
+	if ctx.Err() != nil {
+		return 0, nil, ctx.Err()
+	}
+	return 0, nil, &workerError{http.StatusServiceUnavailable, "shared shard registry unavailable"}
+}
+
+func sameContributors(calls []shardCall, current []pgShard) bool {
+	if len(calls) != len(current) {
+		return false
+	}
+	// Both database snapshots use the same ordering by logical shard ID.
+	for i, shard := range current {
+		if calls[i].shard.ID != shard.ID || !slices.Contains(shard.Replicas, calls[i].accepted) {
+			return false
+		}
+	}
+	return true
+}
+
+// shardCall belongs to a single query. gather invokes TopK once for this
+// logical shard, and the handler reads accepted only after gather has joined.
+type shardCall struct {
+	shard    pgShard
+	channels *replicaChannels
+	accepted pgReplica
+}
+
+func (s *shardCall) TopK(ctx context.Context, req *workerv1.TopKRequest, opts ...grpc.CallOption) (*workerv1.TopKResponse, error) {
+	var lastErr error
+	for i, replica := range s.shard.Replicas {
+		if err := ctx.Err(); err != nil {
+			return nil, status.FromContextError(err).Err()
+		}
+		// Divide the remaining budget across untried replicas. A stalled first
+		// RPC cannot use the caller's entire deadline. Fast failures retry now.
+		attempt := ctx
+		var cancel context.CancelFunc
+		left := len(s.shard.Replicas) - i
+		if deadline, ok := ctx.Deadline(); ok && left > 1 {
+			attempt, cancel = context.WithTimeout(ctx, time.Until(deadline)/time.Duration(left))
+		}
+		board, err := s.channels.call(attempt, replica.Endpoint, req, opts...)
+		if cancel != nil {
+			cancel()
+		}
+		if err != nil {
+			switch status.Code(err) {
+			case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled:
+				lastErr = err
+				continue
+			default:
+				return nil, err
+			}
+		}
+		if board.GetScope() != req.Scope || board.GetShardId() != s.shard.ID ||
+			board.GetReplicaId() != replica.ID || !workerv1.ValidIdentity(board.GetInstanceId()) {
+			return nil, status.Error(codes.DataLoss, "worker returned a different replica identity")
+		}
+		if board.InstanceId != replica.Instance {
+			// A restarted pod may already answer on its predecessor's DNS
+			// address while the registry still has the old instance's lease.
+			lastErr = status.Error(codes.Unavailable, "replica instance changed")
+			continue
+		}
+		s.accepted = replica
+		return board, nil
+	}
+	return nil, lastErr // callers ensure at least one replica
+}

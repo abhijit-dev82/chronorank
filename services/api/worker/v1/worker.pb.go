@@ -33,7 +33,10 @@ type HeartbeatRequest struct {
 	// Worker gRPC URL reachable by the gateway, including scheme and port.
 	Endpoint string `protobuf:"bytes,4,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
 	// False while rebuilding. The shard still counts toward scope completeness.
-	Ready         bool `protobuf:"varint,5,opt,name=ready,proto3" json:"ready,omitempty"`
+	Ready bool `protobuf:"varint,5,opt,name=ready,proto3" json:"ready,omitempty"`
+	// Stable identity of this copy within its shard. Required by the shared
+	// registry, omitted for a single-instance file registry.
+	ReplicaId     string `protobuf:"bytes,6,opt,name=replica_id,json=replicaId,proto3" json:"replica_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -101,6 +104,13 @@ func (x *HeartbeatRequest) GetReady() bool {
 		return x.Ready
 	}
 	return false
+}
+
+func (x *HeartbeatRequest) GetReplicaId() string {
+	if x != nil {
+		return x.ReplicaId
+	}
+	return ""
 }
 
 type HeartbeatResponse struct {
@@ -294,7 +304,13 @@ type TopKResponse struct {
 	AsOf     *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=as_of,json=asOf,proto3" json:"as_of,omitempty"`
 	MetricId string                 `protobuf:"bytes,2,opt,name=metric_id,json=metricId,proto3" json:"metric_id,omitempty"`
 	// Sorted by descending score and ascending key for ties.
-	Entries       []*RankEntry `protobuf:"bytes,3,rep,name=entries,proto3" json:"entries,omitempty"`
+	Entries []*RankEntry `protobuf:"bytes,3,rep,name=entries,proto3" json:"entries,omitempty"`
+	// The serving worker's configured identity and current process lease.
+	// The gateway verifies all four fields against the selected HA replica.
+	Scope         string `protobuf:"bytes,4,opt,name=scope,proto3" json:"scope,omitempty"`
+	ShardId       string `protobuf:"bytes,5,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
+	ReplicaId     string `protobuf:"bytes,6,opt,name=replica_id,json=replicaId,proto3" json:"replica_id,omitempty"`
+	InstanceId    string `protobuf:"bytes,7,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -348,6 +364,34 @@ func (x *TopKResponse) GetEntries() []*RankEntry {
 		return x.Entries
 	}
 	return nil
+}
+
+func (x *TopKResponse) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
+func (x *TopKResponse) GetShardId() string {
+	if x != nil {
+		return x.ShardId
+	}
+	return ""
+}
+
+func (x *TopKResponse) GetReplicaId() string {
+	if x != nil {
+		return x.ReplicaId
+	}
+	return ""
+}
+
+func (x *TopKResponse) GetInstanceId() string {
+	if x != nil {
+		return x.InstanceId
+	}
+	return ""
 }
 
 type RankEntry struct {
@@ -407,14 +451,16 @@ var File_api_worker_v1_worker_proto protoreflect.FileDescriptor
 
 const file_api_worker_v1_worker_proto_rawDesc = "" +
 	"\n" +
-	"\x1aapi/worker/v1/worker.proto\x12\x14chronorank.worker.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x96\x01\n" +
+	"\x1aapi/worker/v1/worker.proto\x12\x14chronorank.worker.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xb5\x01\n" +
 	"\x10HeartbeatRequest\x12\x14\n" +
 	"\x05scope\x18\x01 \x01(\tR\x05scope\x12\x19\n" +
 	"\bshard_id\x18\x02 \x01(\tR\ashardId\x12\x1f\n" +
 	"\vinstance_id\x18\x03 \x01(\tR\n" +
 	"instanceId\x12\x1a\n" +
 	"\bendpoint\x18\x04 \x01(\tR\bendpoint\x12\x14\n" +
-	"\x05ready\x18\x05 \x01(\bR\x05ready\"6\n" +
+	"\x05ready\x18\x05 \x01(\bR\x05ready\x12\x1d\n" +
+	"\n" +
+	"replica_id\x18\x06 \x01(\tR\treplicaId\"6\n" +
 	"\x11HeartbeatResponse\x12!\n" +
 	"\flease_millis\x18\x01 \x01(\x03R\vleaseMillis\"a\n" +
 	"\rRetireRequest\x12\x14\n" +
@@ -428,11 +474,17 @@ const file_api_worker_v1_worker_proto_rawDesc = "" +
 	"\x01k\x18\x03 \x01(\rR\x01k\x12\x1b\n" +
 	"\x06tenant\x18\x04 \x01(\tH\x00R\x06tenant\x88\x01\x01\x12\x14\n" +
 	"\x05scope\x18\x05 \x01(\tR\x05scopeB\t\n" +
-	"\a_tenant\"\x97\x01\n" +
+	"\a_tenant\"\x88\x02\n" +
 	"\fTopKResponse\x12/\n" +
 	"\x05as_of\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x04asOf\x12\x1b\n" +
 	"\tmetric_id\x18\x02 \x01(\tR\bmetricId\x129\n" +
-	"\aentries\x18\x03 \x03(\v2\x1f.chronorank.worker.v1.RankEntryR\aentries\"O\n" +
+	"\aentries\x18\x03 \x03(\v2\x1f.chronorank.worker.v1.RankEntryR\aentries\x12\x14\n" +
+	"\x05scope\x18\x04 \x01(\tR\x05scope\x12\x19\n" +
+	"\bshard_id\x18\x05 \x01(\tR\ashardId\x12\x1d\n" +
+	"\n" +
+	"replica_id\x18\x06 \x01(\tR\treplicaId\x12\x1f\n" +
+	"\vinstance_id\x18\a \x01(\tR\n" +
+	"instanceId\"O\n" +
 	"\tRankEntry\x12\x15\n" +
 	"\x03key\x18\x01 \x01(\tH\x00R\x03key\x88\x01\x01\x12\x19\n" +
 	"\x05score\x18\x02 \x01(\x03H\x01R\x05score\x88\x01\x01B\x06\n" +

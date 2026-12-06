@@ -20,13 +20,13 @@ import (
 
 type rankingWorker struct {
 	workerv1.UnimplementedRankingWorkerServer
+	workerIdentity
 	rank     workerRanker
 	ready    *atomic.Bool
 	metricID string
-	scope    string
 }
 
-func newRPCServer(rank workerRanker, ready *atomic.Bool, metricID, scope, certFile, keyFile string) (*grpc.Server, error) {
+func newRPCServer(rank workerRanker, ready *atomic.Bool, metricID string, identity workerIdentity, certFile, keyFile string) (*grpc.Server, error) {
 	var options []grpc.ServerOption
 	if (certFile == "") != (keyFile == "") {
 		return nil, errors.New("configure both -grpc-cert and -grpc-key for TLS")
@@ -39,7 +39,7 @@ func newRPCServer(rank workerRanker, ready *atomic.Bool, metricID, scope, certFi
 		options = append(options, grpc.Creds(creds))
 	}
 	server := grpc.NewServer(options...)
-	workerv1.RegisterRankingWorkerServer(server, &rankingWorker{rank: rank, ready: ready, metricID: metricID, scope: scope})
+	workerv1.RegisterRankingWorkerServer(server, &rankingWorker{workerIdentity: identity, rank: rank, ready: ready, metricID: metricID})
 	return server, nil
 }
 
@@ -91,7 +91,10 @@ func (w *rankingWorker) TopK(ctx context.Context, q *workerv1.TopKRequest) (*wor
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
-	response := &workerv1.TopKResponse{AsOf: timestamppb.New(end), MetricId: w.metricID, Entries: make([]*workerv1.RankEntry, min(int(q.K), top.Len()))}
+	response := &workerv1.TopKResponse{
+		Scope: w.scope, ShardId: w.shardID, ReplicaId: w.replicaID, InstanceId: w.instanceID,
+		AsOf: timestamppb.New(end), MetricId: w.metricID, Entries: make([]*workerv1.RankEntry, min(int(q.K), top.Len())),
+	}
 	for i := range response.Entries {
 		entry := top.At(i)
 		response.Entries[i] = &workerv1.RankEntry{Key: &entry.Key, Score: &entry.Score}
